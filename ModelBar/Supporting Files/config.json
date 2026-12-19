@@ -1,0 +1,12 @@
+{
+  "host": "127.0.0.1",
+  "port": 8080,
+  "selectedModelIdentifier": null,
+  "maxTokens": null,
+  "additionalArguments": [],
+  "stopServerOnQuit": true,
+  "pythonEnvironmentPath": null,
+  "customModelCachePath": null,
+  "manualModels": [],
+  "removedModelIdentifiers": []
+}

@@ -1,0 +1,108 @@
+import XCTest
+@testable import ModelBar
+
+final class ModelDiscoveryTests: XCTestCase {
+    func testDiscoversMLXModelFromHFCacheFixture() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+        let snapshot = hub.appendingPathComponent("models--mlx-community--Test-4bit/snapshots/abc123")
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+
+        let config: [String: Any] = [
+            "model_type": "llama",
+            "quantization": ["bits": 4, "group_size": 64],
+            "architectures": ["LlamaForCausalLM"]
+        ]
+        let configData = try JSONSerialization.data(withJSONObject: config)
+        try configData.write(to: snapshot.appendingPathComponent("config.json"))
+        try Data().write(to: snapshot.appendingPathComponent("model.safetensors"))
+        let refsDir = hub.appendingPathComponent("models--mlx-community--Test-4bit/refs")
+        try fm.createDirectory(at: refsDir, withIntermediateDirectories: true)
+        try "abc123".write(to: refsDir.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: hub.path)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertEqual(models.first?.identifier, "mlx-community/Test-4bit")
+        XCTAssertEqual(models.first?.source, .discovered)
+        XCTAssertEqual(models.first?.quantization, "4-bit g64")
+        XCTAssertEqual(models.first?.modality, .text)
+    }
+
+    func testDetectsVisionModelAsVLMModality() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+        let snapshot = hub.appendingPathComponent("models--mlx-community--Qwen-VL-4bit/snapshots/abc123")
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+
+        let config: [String: Any] = [
+            "model_type": "qwen3_5",
+            "architectures": ["Qwen3_5ForConditionalGeneration"],
+            "vision_config": ["hidden_size": 128],
+            "quantization": ["bits": 4, "group_size": 64],
+        ]
+        try JSONSerialization.data(withJSONObject: config).write(to: snapshot.appendingPathComponent("config.json"))
+        try Data().write(to: snapshot.appendingPathComponent("preprocessor_config.json"))
+        try Data().write(to: snapshot.appendingPathComponent("model.safetensors"))
+        let refsDir = hub.appendingPathComponent("models--mlx-community--Qwen-VL-4bit/refs")
+        try fm.createDirectory(at: refsDir, withIntermediateDirectories: true)
+        try "abc123".write(to: refsDir.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: hub.path)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertEqual(models.first?.identifier, "mlx-community/Qwen-VL-4bit")
+        XCTAssertEqual(models.first?.modality, .vision)
+        XCTAssertTrue(models.first?.isVisionModel ?? false)
+    }
+
+    func testVisionModalityDoesNotAffectStrataScan() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let strataDir = temp.appendingPathComponent("models")
+        try fm.createDirectory(at: strataDir, withIntermediateDirectories: true)
+        try Data().write(to: strataDir.appendingPathComponent("qwen.gguf"))
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: strataDir.path, kind: .strata)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertNil(models.first?.modality)
+    }
+
+    func testDiscoversStrataModelFromDirectory() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let strataDir = temp.appendingPathComponent("models")
+        try fm.createDirectory(at: strataDir, withIntermediateDirectories: true)
+        let modelFile = strataDir.appendingPathComponent("qwen.gguf")
+        try Data().write(to: modelFile)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: strataDir.path, kind: .strata)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertEqual(models.first?.name, "qwen")
+    }
+
+    func testIgnoresNonMLXRepoWithoutIndicators() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+        let snapshot = hub.appendingPathComponent("models--someone--plain-model/snapshots/abc123")
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+
+        let config: [String: Any] = ["model_type": "bert"]
+        let configData = try JSONSerialization.data(withJSONObject: config)
+        try configData.write(to: snapshot.appendingPathComponent("config.json"))
+        try Data().write(to: snapshot.appendingPathComponent("model.safetensors"))
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: hub.path)
+        XCTAssertTrue(models.isEmpty)
+    }
+}

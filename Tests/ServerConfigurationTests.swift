@@ -1,0 +1,168 @@
+import XCTest
+@testable import ModelBar
+
+final class ServerConfigurationTests: XCTestCase {
+    func testDefaultConfigurationValues() {
+        let config = ServerConfiguration.default
+        XCTAssertEqual(config.serverKind, .mlxLM)
+        XCTAssertEqual(config.host, "127.0.0.1")
+        XCTAssertEqual(config.port, 8080)
+        XCTAssertEqual(config.profiles[.mlxLM]?.port, 8080)
+        XCTAssertEqual(config.profiles[.mlxVLM]?.port, 8081)
+        XCTAssertEqual(config.profiles[.strata]?.port, 8082)
+        XCTAssertTrue(config.stopServerOnQuit)
+        XCTAssertTrue(config.additionalArguments.isEmpty)
+        XCTAssertTrue(config.manualModels.isEmpty)
+        XCTAssertTrue(config.removedModelIdentifiers.isEmpty)
+    }
+
+    func testCodableRoundTrip() throws {
+        var config = ServerConfiguration.default
+        config.serverKind = .mlxVLM
+        config.host = "127.0.0.1"
+        config.port = 9001
+        config.selectedModelIdentifier = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
+        config.maxTokens = 2048
+        config.additionalArguments = ["--max-kv-size", "32768"]
+        config.updateProfile(for: .mlxLM) {
+            $0.host = "127.0.0.1"
+            $0.port = 9000
+            $0.selectedModelIdentifier = "mlx-community/Qwen3-8B-4bit"
+            $0.additionalArguments = ["--kv-bits", "4"]
+        }
+        config.manualModels = [
+            ModelDescriptor(name: "Manual", identifier: "foo/bar", source: .manual)
+        ]
+        config.removedModelIdentifiers = ["mlx-community/Qwen3-8B-4bit"]
+
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
+        XCTAssertEqual(decoded.manualModels, config.manualModels)
+    }
+
+    func testDecodeMissingFieldsUsesDefaults() throws {
+        let json = #"{"host":"127.0.0.1","port":8080}"#
+        let data = Data(json.utf8)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
+        XCTAssertEqual(decoded.serverKind, .mlxLM)
+        XCTAssertEqual(decoded.host, "127.0.0.1")
+        XCTAssertEqual(decoded.port, 8080)
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.port, 8081)
+        XCTAssertTrue(decoded.stopServerOnQuit)
+        XCTAssertTrue(decoded.manualModels.isEmpty)
+        XCTAssertTrue(decoded.removedModelIdentifiers.isEmpty)
+    }
+
+    func testProfilesKeepIndependentSettings() {
+        var config = ServerConfiguration.default
+        config.serverKind = .mlxLM
+        config.port = 9000
+        config.additionalArguments = ["--kv-bits", "4"]
+        config.selectedModelIdentifier = "mlx-community/Qwen3-8B-4bit"
+
+        config.serverKind = .mlxVLM
+        config.port = 9001
+        config.additionalArguments = ["--max-kv-size", "32768"]
+        config.selectedModelIdentifier = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
+
+        XCTAssertEqual(config.profiles[.mlxLM]?.port, 9000)
+        XCTAssertEqual(config.profiles[.mlxLM]?.additionalArguments, ["--kv-bits", "4"])
+        XCTAssertEqual(config.profiles[.mlxVLM]?.port, 9001)
+        XCTAssertEqual(config.profiles[.mlxVLM]?.additionalArguments, ["--max-kv-size", "32768"])
+    }
+
+    func testAPIKeyRoundTripsPerProfile() throws {
+        var config = ServerConfiguration.default
+        config.serverKind = .mlxVLM
+        config.apiKey = "modelbar_vlm_key"
+        config.updateProfile(for: .mlxLM) { $0.apiKey = "modelbar_lm_key" }
+
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.apiKey, "modelbar_vlm_key")
+        XCTAssertEqual(decoded.profiles[.mlxLM]?.apiKey, "modelbar_lm_key")
+        XCTAssertNil(decoded.profiles[.strata]?.apiKey)
+    }
+
+    func testDecodeWithoutAPIKeyYieldsNil() throws {
+        let json = #"{"host":"127.0.0.1","port":8080}"#
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.apiKey)
+    }
+
+    func testSupportsAPIKeyPerServerKind() {
+        XCTAssertTrue(ServerKind.mlxVLM.supportsAPIKey)
+        XCTAssertFalse(ServerKind.mlxLM.supportsAPIKey)
+        XCTAssertFalse(ServerKind.strata.supportsAPIKey)
+    }
+
+    func testMemoryModeRoundTripsPerProfile() throws {
+        var config = ServerConfiguration.default
+        config.updateProfile(for: .mlxLM) { $0.memoryMode = .balanced }
+        config.updateProfile(for: .strata) { $0.memoryMode = .max }
+
+        let data = try JSONEncoder().encode(config)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
+        XCTAssertEqual(decoded.profiles[.mlxLM]?.memoryMode, .balanced)
+        XCTAssertEqual(decoded.profiles[.strata]?.memoryMode, .max)
+        XCTAssertNil(decoded.profiles[.mlxVLM]?.memoryMode)
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.effectiveMemoryMode, .max)
+    }
+
+    func testDecodeWithoutMemoryModeDefaultsToMax() throws {
+        let json = #"{"host":"127.0.0.1","port":8080}"#
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.activeProfile.memoryMode)
+        XCTAssertEqual(decoded.activeProfile.effectiveMemoryMode, .max)
+    }
+
+    func testSanitizedAdditionalArgumentsRemovesUnsupportedFlagsForMLXLM() {
+        let args = ["--kv-bits", "4", "--max-kv-size", "32768", "--prompt-cache-size", "16"]
+        let (sanitized, removed) = ServerConfiguration.sanitizedAdditionalArguments(args, for: .mlxLM)
+        XCTAssertEqual(sanitized, ["--kv-bits", "4", "--prompt-cache-size", "16"])
+        XCTAssertEqual(removed, ["--max-kv-size", "32768"])
+    }
+
+    func testSanitizedAdditionalArgumentsKeepsMaxKVSizeForMLXVLM() {
+        let args = ["--kv-bits", "4", "--max-kv-size", "32768"]
+        let (sanitized, removed) = ServerConfiguration.sanitizedAdditionalArguments(args, for: .mlxVLM)
+        XCTAssertEqual(sanitized, args)
+        XCTAssertTrue(removed.isEmpty)
+    }
+
+    func testAutoResolvedKindFollowsModelModality() {
+        let vision = ModelDescriptor(name: "VL", identifier: "mlx-community/Qwen-VL-4bit", source: .discovered, modality: .vision)
+        let text = ModelDescriptor(name: "LM", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
+        let unknown = ModelDescriptor(name: "Manual", identifier: "foo/bar", source: .manual)
+
+        XCTAssertEqual(ServerKind.autoResolved(for: vision, current: .mlxLM), .mlxVLM)
+        XCTAssertEqual(ServerKind.autoResolved(for: vision, current: .mlxVLM), .mlxVLM)
+        XCTAssertEqual(ServerKind.autoResolved(for: text, current: .mlxVLM), .mlxLM)
+        XCTAssertEqual(ServerKind.autoResolved(for: text, current: .mlxLM), .mlxLM)
+
+        // Never cross the Strata ecosystem automatically.
+        XCTAssertNil(ServerKind.autoResolved(for: vision, current: .strata))
+        XCTAssertNil(ServerKind.autoResolved(for: text, current: .strata))
+
+        // Unknown modality (manual ID / not yet scanned) respects the picked runtime.
+        XCTAssertNil(ServerKind.autoResolved(for: unknown, current: .mlxLM))
+        XCTAssertNil(ServerKind.autoResolved(for: unknown, current: .mlxVLM))
+    }
+
+    func testEngineFamilyGroupsMLXRuntimes() {
+        XCTAssertEqual(ServerKind.mlxLM.engineFamily, .mlx)
+        XCTAssertEqual(ServerKind.mlxVLM.engineFamily, .mlx)
+        XCTAssertEqual(ServerKind.strata.engineFamily, .strata)
+    }
+
+    func testDefaultMLXKindFollowsModalityAndDefaultsToLM() {
+        let vision = ModelDescriptor(name: "VL", identifier: "mlx-community/Qwen-VL-4bit", source: .discovered, modality: .vision)
+        let text = ModelDescriptor(name: "LM", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
+        let unknown = ModelDescriptor(name: "Manual", identifier: "foo/bar", source: .manual)
+
+        XCTAssertEqual(ServerKind.defaultMLXKind(for: vision), .mlxVLM)
+        XCTAssertEqual(ServerKind.defaultMLXKind(for: text), .mlxLM)
+        XCTAssertEqual(ServerKind.defaultMLXKind(for: unknown), .mlxLM)
+        XCTAssertEqual(ServerKind.defaultMLXKind(for: nil), .mlxLM)
+    }
+}

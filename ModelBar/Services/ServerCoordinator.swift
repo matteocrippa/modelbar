@@ -1,0 +1,366 @@
+import Darwin
+import Foundation
+import OSLog
+
+actor ServerCoordinator {
+    struct Snapshot: Sendable, Equatable {
+        var state: ServerState
+        var pid: Int32?
+        var endpoint: URL?
+        var selectedModelIdentifier: String?
+        var lastError: String?
+        var logs: [String]
+        var runtime: RuntimeInfo
+        var tokensPerSecond: Double?
+    }
+
+    private let logger = Logger(subsystem: "ai.modelbar", category: "ServerCoordinator")
+    private let supervisor = ProcessSupervisor()
+    private let healthChecker = HealthChecker()
+    private let runtimeService = PythonEnvironmentService()
+
+    private var state: ServerState = .stopped
+    private var pid: Int32?
+    private var endpoint: URL?
+    private var selectedModelIdentifier: String?
+    private var lastError: String?
+    private var logs: [String] = []
+    private var runtime: RuntimeInfo = .missing
+    private var launchedKind: ServerKind = .mlxLM
+    private var tokensPerSecond: Double?
+    private var eventTask: Task<Void, Never>?
+    private var readinessTask: Task<Void, Never>?
+
+    private let maxLogLines = 400
+
+    func snapshot() -> Snapshot {
+        Snapshot(
+            state: state,
+            pid: pid,
+            endpoint: endpoint,
+            selectedModelIdentifier: selectedModelIdentifier,
+            lastError: lastError,
+            logs: logs,
+            runtime: runtime,
+            tokensPerSecond: tokensPerSecond
+        )
+    }
+
+    func refreshRuntime(configuredPath: String?, for kind: ServerKind) async -> RuntimeInfo {
+        runtime = await runtimeService.discoverRuntime(configuredPath: configuredPath, for: kind)
+        return runtime
+    }
+
+    func start(configuration: ServerConfiguration, model: ModelDescriptor) async -> Snapshot {
+        guard !state.isActive else {
+            appendLog("Start ignored: server is \(state.displayName.lowercased())")
+            return snapshot()
+        }
+
+        let runtimeInfo = await runtimeService.discoverRuntime(configuredPath: configuration.pythonEnvironmentPath, for: configuration.serverKind)
+        runtime = runtimeInfo
+        let serverKind = configuration.serverKind
+        launchedKind = serverKind
+        guard let executable = runtimeInfo.executable(for: serverKind) else {
+            let message = runtimeInfo.statusMessage(for: serverKind)
+            state = .error(message)
+            lastError = message
+            appendLog("Runtime validation failed: \(message)")
+            return snapshot()
+        }
+
+        let endpointURL = configuration.endpointURL
+        endpoint = endpointURL
+        selectedModelIdentifier = model.identifier
+        lastError = nil
+        tokensPerSecond = nil
+        state = .starting
+        appendLog("Starting \(serverKind.executableName) for \(model.identifier)")
+
+        let arguments = Self.serverArguments(configuration: configuration, model: model)
+        let launch: MLXLaunch.Spec
+        if serverKind.isMLX {
+            launch = MLXLaunch.resolve(
+                executable: executable,
+                arguments: arguments,
+                moduleName: serverKind.executableName,
+                pythonPath: runtimeInfo.pythonPath,
+                memoryMode: configuration.effectiveMemoryMode
+            )
+        } else {
+            launch = MLXLaunch.Spec(executable: executable, arguments: arguments)
+        }
+        var env = await runtimeService.processEnvironment(for: runtimeInfo.environmentPath)
+        let apiKey = Self.effectiveAPIKey(for: configuration)
+        env.merge(Self.apiKeyEnvironment(for: configuration)) { _, new in new }
+        if launch.executable != executable {
+            let budget = MemoryBudget.budgetBytes(for: configuration.effectiveMemoryMode)
+            env[MLXLaunch.budgetEnvironmentKey] = String(budget)
+            appendLog("Memory budget: \(ByteCountFormatter.string(fromByteCount: budget, countStyle: .memory)) of \(ByteCountFormatter.string(fromByteCount: MemoryBudget.workingSetBytes, countStyle: .memory)) GPU working set")
+        }
+
+        do {
+            if serverKind == .strata {
+                await stopLeftoverStrataServer(executable: executable, port: configuration.port)
+            }
+            try await resolvePortConflictIfNeeded(port: configuration.port)
+            let stream = try await supervisor.start(executableURL: launch.executable, arguments: launch.arguments, environment: env)
+            pid = await supervisor.currentPID()
+            startEventPump(stream: stream)
+            startReadinessCheck(baseURL: endpointURL, apiKey: apiKey)
+        } catch {
+            state = .error(error.localizedDescription)
+            lastError = error.localizedDescription
+            pid = nil
+            appendLog("Failed to start server: \(error.localizedDescription)")
+        }
+
+        return snapshot()
+    }
+
+    func stop(reason: String = "Stop requested") async -> Snapshot {
+        guard state.isActive || pid != nil else {
+            state = .stopped
+            return snapshot()
+        }
+        state = .stopping
+        appendLog(reason)
+        readinessTask?.cancel()
+        readinessTask = nil
+        await supervisor.stop()
+        eventTask?.cancel()
+        eventTask = nil
+        pid = nil
+        tokensPerSecond = nil
+        state = .stopped
+        return snapshot()
+    }
+
+    func restart(configuration: ServerConfiguration, model: ModelDescriptor) async -> Snapshot {
+        _ = await stop(reason: "Restart requested")
+        return await start(configuration: configuration, model: model)
+    }
+
+    /// The extra Strata `--set` pair that asks its engine to keep memory free.
+    static let strataBalancedSetting = ["--set", "STRATA_METAL_LEAVE_SHARE=0.25"]
+
+    static func serverArguments(configuration: ServerConfiguration, model: ModelDescriptor) -> [String] {
+        var args: [String]
+        switch configuration.serverKind {
+        case .mlxLM, .mlxVLM:
+            args = [
+                "--model", model.identifier,
+                "--host", configuration.host,
+                "--port", String(configuration.port),
+            ]
+            if let maxTokens = configuration.maxTokens {
+                args += ["--max-tokens", String(maxTokens)]
+            }
+        case .strata:
+            // `strata serve` needs a profile JSON, so a downloaded model is
+            // launched through `strata launch --model-path`, which accepts a
+            // folder of shards or a single .strata/.gguf file. Access is left
+            // to Strata's own default (this computer only).
+            args = [
+                "launch",
+                "--model-path", model.localPath?.path ?? model.identifier,
+                "--port", String(configuration.port),
+                "--no-tui",
+                "--yes",
+            ]
+            if configuration.effectiveMemoryMode == .balanced {
+                args += strataBalancedSetting
+            }
+        }
+        let (sanitized, _) = ServerConfiguration.sanitizedAdditionalArguments(configuration.additionalArguments, for: configuration.serverKind)
+        args += sanitized
+        return args
+    }
+
+    /// The key actually enforced by the selected runtime, if any.
+    static func effectiveAPIKey(for configuration: ServerConfiguration) -> String? {
+        guard configuration.serverKind.supportsAPIKey else { return nil }
+        let key = configuration.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return key.isEmpty ? nil : key
+    }
+
+    /// Environment overrides needed to make the runtime enforce the key.
+    static func apiKeyEnvironment(for configuration: ServerConfiguration) -> [String: String] {
+        guard let key = effectiveAPIKey(for: configuration) else { return [:] }
+        return ["MLX_VLM_SERVER_API_KEY": key]
+    }
+
+    private func startEventPump(stream: AsyncStream<ProcessEvent>) {
+        eventTask?.cancel()
+        eventTask = Task { [weak self] in
+            guard let self else { return }
+            for await event in stream {
+                await self.handle(event)
+            }
+        }
+    }
+
+    private func startReadinessCheck(baseURL: URL?, apiKey: String?) {
+        readinessTask?.cancel()
+        guard let baseURL else { return }
+        // Local models can take minutes to load (Strata especially, when the
+        // GPU is already full), so give the server a generous window.
+        let timeout: Duration = .seconds(600)
+        readinessTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.healthChecker.waitUntilReady(baseURL: baseURL, apiKey: apiKey, timeout: timeout)
+                await self.markReady()
+            } catch is CancellationError {
+                // Ignore cancellation; stop/restart handles state.
+            } catch {
+                await self.markStartupFailure(error.localizedDescription)
+            }
+        }
+    }
+
+    private func handle(_ event: ProcessEvent) async {
+        switch event {
+        case .started(let newPID):
+            pid = newPID
+            appendLog("Process started (pid \(newPID))")
+        case .stdout(let text):
+            appendOutput(text, prefix: "stdout")
+        case .stderr(let text):
+            appendOutput(text, prefix: "stderr")
+        case .terminated(let status, let reason):
+            let reasonText = reason == .exit ? "exit" : "signal"
+            appendLog("Process terminated (\(reasonText), status \(status))")
+            if state == .stopping {
+                readinessTask?.cancel()
+                readinessTask = nil
+                pid = nil
+                state = .stopped
+            } else if launchedKind == .strata, reason == .exit, status == 0 {
+                // The Strata launcher hands off to a detached server and
+                // exits cleanly; the server keeps serving on the port.
+                pid = nil
+                if state == .starting {
+                    appendLog("Strata launcher exited; waiting for the server to answer")
+                }
+            } else if state == .starting || state == .running {
+                readinessTask?.cancel()
+                readinessTask = nil
+                pid = nil
+                let reason = recentProcessError() ?? "Server exited unexpectedly (\(reasonText) \(status))"
+                lastError = reason
+                state = .error(reason)
+            } else if case .error = state {
+                // Keep existing error.
+            } else {
+                pid = nil
+                state = .stopped
+            }
+        }
+    }
+
+    /// The last meaningful stderr line, so a crash during startup shows the
+    /// engine's own reason instead of only its exit code.
+    private func recentProcessError() -> String? {
+        for line in logs.reversed() {
+            guard line.contains("[stderr]") else { continue }
+            let text = line
+                .components(separatedBy: "] ")
+                .dropFirst()
+                .joined(separator: "] ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                return text
+            }
+        }
+        return nil
+    }
+
+    private func markReady() async {
+        guard state == .starting else { return }
+        state = .running
+        lastError = nil
+        appendLog("Server is ready at \(endpoint?.absoluteString ?? "unknown endpoint")")
+    }
+
+    private func markStartupFailure(_ message: String) async {
+        guard state == .starting else { return }
+        lastError = message
+        state = .error(message)
+        appendLog("Startup failed: \(message)")
+        await supervisor.stop(graceTimeout: .seconds(2))
+        pid = nil
+    }
+
+    private func appendOutput(_ text: String, prefix: String) {
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        for line in lines where !line.isEmpty {
+            appendLog("[\(prefix)] \(line)")
+            if let rate = TokenRateParser.parse(line: line) {
+                tokensPerSecond = rate
+            }
+        }
+    }
+
+    private func appendLog(_ line: String) {
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        logs.append("[\(timestamp)] \(line)")
+        if logs.count > maxLogLines {
+            logs.removeFirst(logs.count - maxLogLines)
+        }
+        logger.debug("\(line, privacy: .public)")
+    }
+
+    private func resolvePortConflictIfNeeded(port: Int) async throws {
+        let resolver = PortConflictResolver(
+            supervisedPID: { [supervisor] in await supervisor.currentPID() }
+        )
+        do {
+            try await resolver.resolve(port: port) { [weak self] line in
+                Task { await self?.appendLog(line) }
+            }
+        } catch let error as PortConflictResolver.PortConflictError {
+            throw error
+        }
+    }
+
+    /// A Strata server outlives its launcher, so a leftover one from an
+    /// earlier run holds the port. Strata owns its lifecycle: ask it to stop
+    /// before treating the listener as a foreign process.
+    private func stopLeftoverStrataServer(executable: URL, port: Int) async {
+        let resolver = PortConflictResolver()
+        let pids = await resolver.listeningPIDs(on: port)
+        guard !pids.isEmpty else { return }
+        var isStrata = false
+        for pid in pids {
+            guard let command = await resolver.commandLine(for: pid) else { continue }
+            if PortConflictResolver.isStrataServerCommand(command) {
+                isStrata = true
+                break
+            }
+        }
+        guard isStrata else { return }
+        appendLog("Port \(port) is held by a leftover Strata server; stopping it")
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["launch", "--stop"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            appendLog("Could not run strata launch --stop: \(error.localizedDescription)")
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            process.terminationHandler = { _ in continuation.resume() }
+        }
+        for _ in 0..<20 {
+            if await resolver.listeningPIDs(on: port).isEmpty {
+                appendLog("Strata server stopped; port \(port) released")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+}

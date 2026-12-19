@@ -1,0 +1,68 @@
+import XCTest
+@testable import ModelBar
+
+final class PythonEnvironmentTests: XCTestCase {
+    private var tempRoot: URL!
+
+    override func setUpWithError() throws {
+        tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempRoot)
+    }
+
+    private func makeExecutable(_ relativePath: String, contents: String) throws -> URL {
+        let url = tempRoot.appendingPathComponent(relativePath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        return url
+    }
+
+    private func makeEnvironment(name: String, executables: [String]) throws -> URL {
+        let env = tempRoot.appendingPathComponent(name)
+        for executable in executables {
+            _ = try makeExecutable("\(name)/bin/\(executable)", contents: "#!/bin/sh\nexit 0\n")
+        }
+        _ = try makeExecutable("\(name)/bin/python3", contents: "#!/bin/sh\necho 0.29.1\n")
+        return env
+    }
+
+    func testValidateEnvironmentRejectsDirectoryWithoutServerExecutables() async throws {
+        let env = try makeEnvironment(name: "empty-env", executables: [])
+        let service = PythonEnvironmentService()
+        let info = await service.validateEnvironment(at: env)
+        XCTAssertNil(info)
+    }
+
+    func testValidateEnvironmentDetectsLMExecutableAndVersion() async throws {
+        let env = try makeEnvironment(name: "lm-env", executables: ["mlx_lm.server"])
+        let service = PythonEnvironmentService()
+        let info = await service.validateEnvironment(at: env)
+        let unwrapped = try XCTUnwrap(info)
+        XCTAssertTrue(unwrapped.isValid)
+        XCTAssertNotNil(unwrapped.mlxLMExecutablePath)
+        XCTAssertNil(unwrapped.mlxVLMExecutablePath)
+        XCTAssertEqual(unwrapped.mlxLMVersion, "0.29.1")
+        XCTAssertNotNil(unwrapped.pythonPath)
+    }
+
+    func testDiscoverRuntimeMatchesRequestedServerKind() async throws {
+        let env = try makeEnvironment(name: "vlm-env", executables: ["mlx_vlm.server"])
+        let service = PythonEnvironmentService()
+
+        let vlmInfo = await service.discoverRuntime(configuredPath: env.path, for: .mlxVLM)
+        XCTAssertNotNil(vlmInfo.executable(for: .mlxVLM))
+    }
+
+    func testProcessEnvironmentInjectsVirtualEnvAndPath() async throws {
+        let env = try makeEnvironment(name: "path-env", executables: ["mlx_lm.server"])
+        let service = PythonEnvironmentService()
+        let processEnv = await service.processEnvironment(for: env)
+        XCTAssertEqual(processEnv["VIRTUAL_ENV"], env.path)
+        XCTAssertTrue(processEnv["PATH"]?.hasPrefix(env.appendingPathComponent("bin").path) ?? false)
+        XCTAssertEqual(processEnv["PYTHONUNBUFFERED"], "1")
+    }
+}

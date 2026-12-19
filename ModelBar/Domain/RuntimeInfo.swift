@@ -1,0 +1,59 @@
+import Foundation
+
+struct RuntimeInfo: Equatable, Sendable {
+    var pythonPath: URL?
+    var environmentPath: URL?
+    var mlxLMVersion: String?
+    var mlxLMExecutablePath: URL?
+    var mlxVLMExecutablePath: URL?
+    var strataExecutablePath: URL?
+    var version: String?
+    var isValid: Bool
+    var statusMessage: String
+    var checkedPaths: [String]
+    var lastResponseTime: Double?
+    var responseTimeHistory: [Double]?
+
+    static let missing = RuntimeInfo(
+        pythonPath: nil,
+        environmentPath: nil,
+        mlxLMVersion: nil,
+        mlxLMExecutablePath: nil,
+        mlxVLMExecutablePath: nil,
+        strataExecutablePath: nil,
+        version: nil,
+        isValid: false,
+        statusMessage: "MLX runtime not found. Set a Python environment path containing bin/mlx_lm.server or bin/mlx_vlm.server.",
+        checkedPaths: []
+    )
+
+    func executable(for kind: ServerKind) -> URL? {
+        switch kind {
+        case .mlxLM: mlxLMExecutablePath
+        case .mlxVLM: mlxVLMExecutablePath
+        case .strata: strataExecutablePath
+        }
+    }
+
+    func isValid(for kind: ServerKind) -> Bool {
+        executable(for: kind) != nil
+    }
+
+    func statusMessage(for kind: ServerKind) -> String {
+        if isValid(for: kind) {
+            if let version {
+                return "\(kind.displayName) ready · \(kind.executableName) \(version)"
+            }
+            if kind.isMLX, let mlxLMVersion {
+                return "\(kind.displayName) ready · mlx-lm \(mlxLMVersion)"
+            }
+            return "\(kind.displayName) ready"
+        }
+        switch kind {
+        case .mlxLM, .mlxVLM:
+            return "\(kind.displayName) not found in selected environment"
+        case .strata:
+            return "strata not found. Install Strata or set a runtime path containing the strata executable."
+        }
+    }
+}

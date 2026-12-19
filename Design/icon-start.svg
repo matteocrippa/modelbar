@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="72"
+     height="72"
+     viewBox="0 0 72 72">
+
+  <!-- Running state: solid play triangle with notch -->
+  <path fill="#000" d="
+    M 24,12
+    L 58,33
+    L 62,36
+    L 58,39
+    L 24,60
+    L 24,46
+    L 34,40
+    L 34,32
+    L 24,26 Z"/>
+
+</svg>

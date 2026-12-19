@@ -1,0 +1,22 @@
+# Xcode
+ModelBar.xcodeproj/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.moved-aside
+
+# Swift Package Manager
+.swiftpm/
+.build/
+
+# macOS
+.DS_Store
+
+# Tooling
+.commandcode/
+
+# Python
+__pycache__/
+*.pyc
