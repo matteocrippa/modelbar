@@ -111,3 +111,7 @@ ModelBar stores its configuration at `~/.modelbar/config.json`. The file is crea
 - `ModelBar/` — app source
 - `Tests/` — unit tests
 - `project.yml` — XcodeGen project definition
+
+## License
+
+MIT — see [LICENSE](LICENSE).
