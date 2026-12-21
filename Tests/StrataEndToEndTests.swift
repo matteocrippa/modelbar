@@ -27,8 +27,8 @@ final class StrataEndToEndTests: XCTestCase {
         let port = Self.freePort()
         var configuration = ServerConfiguration.default
         configuration.serverKind = .strata
+        configuration.port = port
         configuration.updateProfile(for: .strata) {
-            $0.port = port
             $0.additionalArguments = ["--context", "32k"]
         }
         let model = ModelDescriptor(

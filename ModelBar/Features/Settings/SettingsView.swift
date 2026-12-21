@@ -49,9 +49,11 @@ struct SettingsView: View {
     private var advancedSection: some View {
         DisclosureGroup(isExpanded: $showAdvanced) {
             VStack(alignment: .leading, spacing: 16) {
-                ServerProfileSection(appState: appState, kind: appState.configuration.serverKind)
+                GatewaySection(appState: appState)
                 Divider()
                 APIKeySection(appState: appState)
+                Divider()
+                ServerProfileSection(appState: appState, kind: appState.configuration.serverKind)
                 Divider()
                 RuntimeAdvancedSection(appState: appState)
                 Divider()

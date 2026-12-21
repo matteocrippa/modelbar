@@ -7,10 +7,8 @@ struct APIKeySection: View {
     @State private var freshlyGeneratedKey: String?
     @State private var confirmingRegenerate = false
 
-    private var kind: ServerKind { appState.configuration.serverKind }
-
     private var apiKey: String? {
-        appState.configuration.profiles[kind]?.apiKey
+        appState.configuration.apiKey
     }
 
     var body: some View {
@@ -89,11 +87,7 @@ struct APIKeySection: View {
     }
 
     private var caption: String {
-        if kind.supportsAPIKey {
-            "Clients must send Authorization: Bearer <key>. Changes apply after the server restarts."
-        } else {
-            "\(kind.displayName) doesn't support API keys yet, so the server won't enforce it - you can still use it in client configuration."
-        }
+        "One key works for every runtime. Clients send Authorization: Bearer <key> or x-api-key. Changes apply after the server restarts."
     }
 
     private func generate() {
@@ -103,7 +97,7 @@ struct APIKeySection: View {
     }
 
     private func setKey(_ key: String?) {
-        appState.configuration.updateProfile(for: kind) { $0.apiKey = key }
+        appState.configuration.apiKey = key
     }
 
     private func copy(_ key: String) {

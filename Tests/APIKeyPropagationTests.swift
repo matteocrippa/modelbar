@@ -2,22 +2,25 @@ import XCTest
 @testable import ModelBar
 
 final class APIKeyPropagationTests: XCTestCase {
-    func testEffectiveKeyOnlyForSupportedRuntime() {
+    func testSharedKeyAppliesToEveryRuntime() {
         var config = ServerConfiguration.default
-        config.serverKind = .mlxVLM
         config.apiKey = "modelbar_test"
 
+        config.serverKind = .mlxVLM
         XCTAssertEqual(ServerCoordinator.effectiveAPIKey(for: config), "modelbar_test")
         XCTAssertEqual(ServerCoordinator.apiKeyEnvironment(for: config), ["MLX_VLM_SERVER_API_KEY": "modelbar_test"])
 
         config.serverKind = .mlxLM
-        XCTAssertNil(ServerCoordinator.effectiveAPIKey(for: config))
+        XCTAssertEqual(ServerCoordinator.effectiveAPIKey(for: config), "modelbar_test")
         XCTAssertTrue(ServerCoordinator.apiKeyEnvironment(for: config).isEmpty)
 
         config.serverKind = .lookAtMyQuant
-        config.apiKey = "modelbar_test"
         XCTAssertEqual(ServerCoordinator.effectiveAPIKey(for: config), "modelbar_test")
         XCTAssertEqual(ServerCoordinator.apiKeyEnvironment(for: config), ["LAMQ_API_KEY": "modelbar_test"])
+
+        config.serverKind = .strata
+        XCTAssertEqual(ServerCoordinator.effectiveAPIKey(for: config), "modelbar_test")
+        XCTAssertTrue(ServerCoordinator.apiKeyEnvironment(for: config).isEmpty)
     }
 
     func testBlankKeyIsIgnored() {

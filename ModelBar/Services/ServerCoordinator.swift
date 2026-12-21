@@ -18,6 +18,7 @@ actor ServerCoordinator {
     private let supervisor = ProcessSupervisor()
     private let healthChecker = HealthChecker()
     private let runtimeService = PythonEnvironmentService()
+    private let gateway = LocalGateway()
 
     private var state: ServerState = .stopped
     private var pid: Int32?
@@ -77,46 +78,63 @@ actor ServerCoordinator {
         state = .starting
         appendLog("Starting \(serverKind.executableName) for \(model.identifier)")
 
-        let arguments = Self.serverArguments(configuration: configuration, model: model)
-        let launch: MLXLaunch.Spec
-        if serverKind == .lookAtMyQuant {
-            launch = MLXLaunch.resolve(
-                executable: executable,
-                arguments: arguments,
-                moduleName: "runtime_mlx.cli",
-                pythonPath: runtimeInfo.pythonPath,
-                memoryMode: configuration.effectiveMemoryMode
-            )
-        } else if serverKind.isMLX {
-            launch = MLXLaunch.resolve(
-                executable: executable,
-                arguments: arguments,
-                moduleName: serverKind.executableName,
-                pythonPath: runtimeInfo.pythonPath,
-                memoryMode: configuration.effectiveMemoryMode
-            )
-        } else {
-            launch = MLXLaunch.Spec(executable: executable, arguments: arguments)
-        }
-        var env = await runtimeService.processEnvironment(for: runtimeInfo.environmentPath)
         let apiKey = Self.effectiveAPIKey(for: configuration)
-        env.merge(Self.apiKeyEnvironment(for: configuration)) { _, new in new }
-        if launch.executable != executable {
-            let budget = MemoryBudget.budgetBytes(for: configuration.effectiveMemoryMode)
-            env[MLXLaunch.budgetEnvironmentKey] = String(budget)
-            appendLog("Memory budget: \(ByteCountFormatter.string(fromByteCount: budget, countStyle: .memory)) of \(ByteCountFormatter.string(fromByteCount: MemoryBudget.workingSetBytes, countStyle: .memory)) GPU working set")
-        }
-
         do {
             if serverKind == .strata {
                 await stopLeftoverStrataServer(executable: executable, port: configuration.port)
             }
             try await resolvePortConflictIfNeeded(port: configuration.port)
+            let boundGatewayPort = try gateway.start(host: configuration.host, port: configuration.port, apiKey: apiKey)
+            if boundGatewayPort != configuration.port {
+                endpoint = URL(string: "http://\(configuration.host):\(boundGatewayPort)")
+            }
+            guard let backendPort = Self.allocateLoopbackPort() else {
+                throw NSError(domain: "ModelBar", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not allocate a local port for the model server"])
+            }
+            appendLog("Gateway \(endpoint?.absoluteString ?? "unknown") → backend 127.0.0.1:\(backendPort)")
+
+            let arguments = Self.serverArguments(
+                configuration: configuration,
+                model: model,
+                backendHost: "127.0.0.1",
+                backendPort: backendPort
+            )
+            let launch: MLXLaunch.Spec
+            if serverKind == .lookAtMyQuant {
+                launch = MLXLaunch.resolve(
+                    executable: executable,
+                    arguments: arguments,
+                    moduleName: "runtime_mlx.cli",
+                    pythonPath: runtimeInfo.pythonPath,
+                    memoryMode: configuration.effectiveMemoryMode
+                )
+            } else if serverKind.isMLX {
+                launch = MLXLaunch.resolve(
+                    executable: executable,
+                    arguments: arguments,
+                    moduleName: serverKind.executableName,
+                    pythonPath: runtimeInfo.pythonPath,
+                    memoryMode: configuration.effectiveMemoryMode
+                )
+            } else {
+                launch = MLXLaunch.Spec(executable: executable, arguments: arguments)
+            }
+            var env = await runtimeService.processEnvironment(for: runtimeInfo.environmentPath)
+            env.merge(Self.apiKeyEnvironment(for: configuration)) { _, new in new }
+            if launch.executable != executable {
+                let budget = MemoryBudget.budgetBytes(for: configuration.effectiveMemoryMode)
+                env[MLXLaunch.budgetEnvironmentKey] = String(budget)
+                appendLog("Memory budget: \(ByteCountFormatter.string(fromByteCount: budget, countStyle: .memory)) of \(ByteCountFormatter.string(fromByteCount: MemoryBudget.workingSetBytes, countStyle: .memory)) GPU working set")
+            }
+
             let stream = try await supervisor.start(executableURL: launch.executable, arguments: launch.arguments, environment: env)
             pid = await supervisor.currentPID()
+            gateway.setTarget(LocalGateway.Target(host: "127.0.0.1", port: backendPort))
             startEventPump(stream: stream)
-            startReadinessCheck(baseURL: endpointURL, apiKey: apiKey)
+            startReadinessCheck(baseURL: URL(string: "http://127.0.0.1:\(backendPort)"), apiKey: apiKey)
         } catch {
+            gateway.setTarget(nil)
+            gateway.stop()
             state = .error(error.localizedDescription)
             lastError = error.localizedDescription
             pid = nil
@@ -128,6 +146,8 @@ actor ServerCoordinator {
 
     func stop(reason: String = "Stop requested") async -> Snapshot {
         guard state.isActive || pid != nil else {
+            gateway.setTarget(nil)
+            gateway.stop()
             state = .stopped
             return snapshot()
         }
@@ -138,6 +158,8 @@ actor ServerCoordinator {
         await supervisor.stop()
         eventTask?.cancel()
         eventTask = nil
+        gateway.setTarget(nil)
+        gateway.stop()
         pid = nil
         tokensPerSecond = nil
         state = .stopped
@@ -152,14 +174,20 @@ actor ServerCoordinator {
     /// The extra Strata `--set` pair that asks its engine to keep memory free.
     static let strataBalancedSetting = ["--set", "STRATA_METAL_LEAVE_SHARE=0.25"]
 
-    static func serverArguments(configuration: ServerConfiguration, model: ModelDescriptor) -> [String] {
+    static func serverArguments(
+        configuration: ServerConfiguration,
+        model: ModelDescriptor,
+        backendHost: String = "127.0.0.1",
+        backendPort: Int? = nil
+    ) -> [String] {
+        let port = backendPort ?? configuration.port
         var args: [String]
         switch configuration.serverKind {
         case .mlxLM, .mlxVLM:
             args = [
                 "--model", model.identifier,
-                "--host", configuration.host,
-                "--port", String(configuration.port),
+                "--host", backendHost,
+                "--port", String(port),
             ]
             if let maxTokens = configuration.maxTokens {
                 args += ["--max-tokens", String(maxTokens)]
@@ -167,8 +195,8 @@ actor ServerCoordinator {
         case .lookAtMyQuant:
             args = [
                 "serve", model.localPath?.path ?? model.identifier,
-                "--host", configuration.host,
-                "--port", String(configuration.port),
+                "--host", backendHost,
+                "--port", String(port),
             ]
             if let maxTokens = configuration.maxTokens {
                 args += ["--max-tokens", String(maxTokens)]
@@ -181,7 +209,7 @@ actor ServerCoordinator {
             args = [
                 "launch",
                 "--model-path", model.localPath?.path ?? model.identifier,
-                "--port", String(configuration.port),
+                "--port", String(port),
                 "--no-tui",
                 "--yes",
             ]
@@ -194,9 +222,9 @@ actor ServerCoordinator {
         return args
     }
 
-    /// The key actually enforced by the selected runtime, if any.
+    /// The shared gateway key, if configured. Every runtime is protected by
+    /// the gateway; backends that support env keys get the same value.
     static func effectiveAPIKey(for configuration: ServerConfiguration) -> String? {
-        guard configuration.serverKind.supportsAPIKey else { return nil }
         let key = configuration.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return key.isEmpty ? nil : key
     }
@@ -271,6 +299,8 @@ actor ServerCoordinator {
                 readinessTask?.cancel()
                 readinessTask = nil
                 pid = nil
+                gateway.setTarget(nil)
+                gateway.stop()
                 let reason = recentProcessError() ?? "Server exited unexpectedly (\(reasonText) \(status))"
                 lastError = reason
                 state = .error(reason)
@@ -278,6 +308,8 @@ actor ServerCoordinator {
                 // Keep existing error.
             } else {
                 pid = nil
+                gateway.setTarget(nil)
+                gateway.stop()
                 state = .stopped
             }
         }
@@ -314,6 +346,38 @@ actor ServerCoordinator {
         appendLog("Startup failed: \(message)")
         await supervisor.stop(graceTimeout: .seconds(2))
         pid = nil
+        gateway.setTarget(nil)
+        gateway.stop()
+    }
+
+    private static func allocateLoopbackPort() -> Int? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                bind(fd, sockaddrPointer, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else { return nil }
+
+        var local = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &local) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                getsockname(fd, sockaddrPointer, &length)
+            }
+        }
+        guard named == 0 else { return nil }
+        return Int(UInt16(bigEndian: local.sin_port))
     }
 
     private func appendOutput(_ text: String, prefix: String) {

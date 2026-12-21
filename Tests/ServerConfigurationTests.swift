@@ -7,10 +7,8 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertEqual(config.serverKind, .mlxLM)
         XCTAssertEqual(config.host, "127.0.0.1")
         XCTAssertEqual(config.port, 8080)
-        XCTAssertEqual(config.profiles[.mlxLM]?.port, 8080)
-        XCTAssertEqual(config.profiles[.mlxVLM]?.port, 8081)
-        XCTAssertEqual(config.profiles[.lookAtMyQuant]?.port, 8083)
-        XCTAssertEqual(config.profiles[.strata]?.port, 8082)
+        XCTAssertEqual(config.gateway, GatewayProfile(host: "127.0.0.1", port: 8080, apiKey: nil))
+        XCTAssertNil(config.apiKey)
         XCTAssertTrue(config.stopServerOnQuit)
         XCTAssertTrue(config.additionalArguments.isEmpty)
         XCTAssertTrue(config.manualModels.isEmpty)
@@ -22,12 +20,11 @@ final class ServerConfigurationTests: XCTestCase {
         config.serverKind = .mlxVLM
         config.host = "127.0.0.1"
         config.port = 9001
+        config.apiKey = "shared_key"
         config.selectedModelIdentifier = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
         config.maxTokens = 2048
         config.additionalArguments = ["--max-kv-size", "32768"]
         config.updateProfile(for: .mlxLM) {
-            $0.host = "127.0.0.1"
-            $0.port = 9000
             $0.selectedModelIdentifier = "mlx-community/Qwen3-8B-4bit"
             $0.additionalArguments = ["--kv-bits", "4"]
         }
@@ -38,7 +35,11 @@ final class ServerConfigurationTests: XCTestCase {
 
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
+        XCTAssertEqual(decoded.gateway, config.gateway)
+        XCTAssertEqual(decoded.apiKey, "shared_key")
         XCTAssertEqual(decoded.manualModels, config.manualModels)
+        XCTAssertEqual(decoded.profiles[.mlxLM]?.additionalArguments, ["--kv-bits", "4"])
+        XCTAssertEqual(decoded.profiles[.mlxLM]?.selectedModelIdentifier, "mlx-community/Qwen3-8B-4bit")
     }
 
     func testDecodeMissingFieldsUsesDefaults() throws {
@@ -48,41 +49,72 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded.serverKind, .mlxLM)
         XCTAssertEqual(decoded.host, "127.0.0.1")
         XCTAssertEqual(decoded.port, 8080)
-        XCTAssertEqual(decoded.profiles[.mlxVLM]?.port, 8081)
+        XCTAssertEqual(decoded.gateway.port, 8080)
         XCTAssertTrue(decoded.stopServerOnQuit)
         XCTAssertTrue(decoded.manualModels.isEmpty)
         XCTAssertTrue(decoded.removedModelIdentifiers.isEmpty)
     }
 
-    func testProfilesKeepIndependentSettings() {
+    func testLegacyPerProfileConfigMigratesIntoSharedGateway() throws {
+        let json = """
+        {
+          "host": "127.0.0.1",
+          "port": 9090,
+          "serverKind": "mlx-vlm",
+          "profiles": [
+            "mlx-vlm",
+            {
+              "host": "127.0.0.1",
+              "port": 9090,
+              "apiKey": "legacy_key",
+              "selectedModelIdentifier": "mlx-community/Qwen-VL-4bit",
+              "maxTokens": 1024,
+              "additionalArguments": ["--kv-bits", "4"],
+              "memoryMode": "balanced"
+            },
+            "strata",
+            {
+              "host": "0.0.0.0",
+              "port": 8099,
+              "selectedModelIdentifier": "strata-engine/Qwen4"
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.gateway, GatewayProfile(host: "127.0.0.1", port: 9090, apiKey: "legacy_key"))
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.selectedModelIdentifier, "mlx-community/Qwen-VL-4bit")
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.maxTokens, 1024)
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.additionalArguments, ["--kv-bits", "4"])
+        XCTAssertEqual(decoded.profiles[.mlxVLM]?.memoryMode, .balanced)
+        XCTAssertEqual(decoded.profiles[.strata]?.selectedModelIdentifier, "strata-engine/Qwen4")
+    }
+
+    func testProfilesKeepIndependentRuntimeOptions() {
         var config = ServerConfiguration.default
         config.serverKind = .mlxLM
-        config.port = 9000
+        config.maxTokens = 1024
         config.additionalArguments = ["--kv-bits", "4"]
         config.selectedModelIdentifier = "mlx-community/Qwen3-8B-4bit"
 
         config.serverKind = .mlxVLM
-        config.port = 9001
+        config.maxTokens = 2048
         config.additionalArguments = ["--max-kv-size", "32768"]
         config.selectedModelIdentifier = "mlx-community/Qwen2.5-VL-3B-Instruct-4bit"
 
-        XCTAssertEqual(config.profiles[.mlxLM]?.port, 9000)
+        XCTAssertEqual(config.profiles[.mlxLM]?.maxTokens, 1024)
         XCTAssertEqual(config.profiles[.mlxLM]?.additionalArguments, ["--kv-bits", "4"])
-        XCTAssertEqual(config.profiles[.mlxVLM]?.port, 9001)
+        XCTAssertEqual(config.profiles[.mlxVLM]?.maxTokens, 2048)
         XCTAssertEqual(config.profiles[.mlxVLM]?.additionalArguments, ["--max-kv-size", "32768"])
     }
 
-    func testAPIKeyRoundTripsPerProfile() throws {
+    func testSharedAPIKeyRoundTrips() throws {
         var config = ServerConfiguration.default
-        config.serverKind = .mlxVLM
-        config.apiKey = "modelbar_vlm_key"
-        config.updateProfile(for: .mlxLM) { $0.apiKey = "modelbar_lm_key" }
-
+        config.apiKey = "one_key_for_all"
         let data = try JSONEncoder().encode(config)
         let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: data)
-        XCTAssertEqual(decoded.profiles[.mlxVLM]?.apiKey, "modelbar_vlm_key")
-        XCTAssertEqual(decoded.profiles[.mlxLM]?.apiKey, "modelbar_lm_key")
-        XCTAssertNil(decoded.profiles[.strata]?.apiKey)
+        XCTAssertEqual(decoded.apiKey, "one_key_for_all")
+        XCTAssertEqual(decoded.gateway.apiKey, "one_key_for_all")
     }
 
     func testDecodeWithoutAPIKeyYieldsNil() throws {

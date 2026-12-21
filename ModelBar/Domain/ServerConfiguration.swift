@@ -117,62 +117,56 @@ extension ServerKind {
     }
 }
 
-struct ServerProfile: Codable, Hashable, Sendable {
+/// The single client-facing listener shared by every runtime. Clients always
+/// connect here; the gateway forwards to whichever backend is active.
+struct GatewayProfile: Codable, Hashable, Sendable {
     var host: String
     var port: Int
+    var apiKey: String?
+
+    static let `default` = GatewayProfile(host: "127.0.0.1", port: 8080, apiKey: nil)
+
+    init(host: String = "127.0.0.1", port: Int = 8080, apiKey: String? = nil) {
+        self.host = host
+        self.port = port
+        self.apiKey = apiKey
+    }
+
+    var endpointURL: URL? {
+        URL(string: "http://\(host):\(port)")
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case host, port, apiKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? Self.default.host
+        port = try container.decodeIfPresent(Int.self, forKey: .port) ?? Self.default.port
+        apiKey = try container.decodeIfPresent(String.self, forKey: .apiKey)
+    }
+}
+
+/// Per-runtime launch options. Host/port/API key live on the shared gateway.
+struct ServerProfile: Codable, Hashable, Sendable {
     var selectedModelIdentifier: String?
     var maxTokens: Int?
     var additionalArguments: [String]
-    var apiKey: String? = nil
     var memoryMode: MemoryMode? = nil
 
     var effectiveMemoryMode: MemoryMode {
         memoryMode ?? .max
     }
 
-    static let mlxLM = ServerProfile(
-        host: "127.0.0.1",
-        port: 8080,
-        selectedModelIdentifier: nil,
-        maxTokens: nil,
-        additionalArguments: []
-    )
-
-    static let mlxVLM = ServerProfile(
-        host: "127.0.0.1",
-        port: 8081,
-        selectedModelIdentifier: nil,
-        maxTokens: nil,
-        additionalArguments: []
-    )
-
-    static let lookAtMyQuant = ServerProfile(
-        host: "127.0.0.1",
-        port: 8083,
-        selectedModelIdentifier: nil,
-        maxTokens: nil,
-        additionalArguments: []
-    )
-
-    static let strata = ServerProfile(
-        host: "127.0.0.1",
-        port: 8082,
+    static let `default` = ServerProfile(
         selectedModelIdentifier: nil,
         maxTokens: nil,
         additionalArguments: []
     )
 
     static func `default`(for kind: ServerKind) -> ServerProfile {
-        switch kind {
-        case .mlxLM: .mlxLM
-        case .mlxVLM: .mlxVLM
-        case .lookAtMyQuant: .lookAtMyQuant
-        case .strata: .strata
-        }
-    }
-
-    var endpointURL: URL? {
-        URL(string: "http://\(host):\(port)")
+        .default
     }
 }
 
@@ -183,6 +177,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
     var manualModels: [ModelDescriptor]
     var removedModelIdentifiers: [String]
     var serverKind: ServerKind
+    var gateway: GatewayProfile
     var profiles: [ServerKind: ServerProfile]
 
     static let `default` = ServerConfiguration(
@@ -192,12 +187,8 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         manualModels: [],
         removedModelIdentifiers: [],
         serverKind: .mlxLM,
-        profiles: [
-            .mlxLM: .mlxLM,
-            .mlxVLM: .mlxVLM,
-            .lookAtMyQuant: .lookAtMyQuant,
-            .strata: .strata,
-        ]
+        gateway: .default,
+        profiles: [:]
     )
 
     var activeProfile: ServerProfile {
@@ -206,13 +197,13 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
     }
 
     var host: String {
-        get { activeProfile.host }
-        set { updateActiveProfile { $0.host = newValue } }
+        get { gateway.host }
+        set { gateway.host = newValue }
     }
 
     var port: Int {
-        get { activeProfile.port }
-        set { updateActiveProfile { $0.port = newValue } }
+        get { gateway.port }
+        set { gateway.port = newValue }
     }
 
     var selectedModelIdentifier: String? {
@@ -231,8 +222,8 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
     }
 
     var apiKey: String? {
-        get { activeProfile.apiKey }
-        set { updateActiveProfile { $0.apiKey = newValue } }
+        get { gateway.apiKey }
+        set { gateway.apiKey = newValue }
     }
 
     var effectiveMemoryMode: MemoryMode {
@@ -240,7 +231,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
     }
 
     var endpointURL: URL? {
-        activeProfile.endpointURL
+        gateway.endpointURL
     }
 
     mutating func updateActiveProfile(_ mutate: (inout ServerProfile) -> Void) {
@@ -286,10 +277,35 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         return (result, removed)
     }
 
+    private struct DecodedServerProfile: Decodable {
+        var host: String?
+        var port: Int?
+        var apiKey: String?
+        var selectedModelIdentifier: String?
+        var maxTokens: Int?
+        var additionalArguments: [String]?
+        var memoryMode: MemoryMode?
+
+        private enum CodingKeys: String, CodingKey {
+            case host, port, apiKey, selectedModelIdentifier, maxTokens, additionalArguments, memoryMode
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            host = try container.decodeIfPresent(String.self, forKey: .host)
+            port = try container.decodeIfPresent(Int.self, forKey: .port)
+            apiKey = try container.decodeIfPresent(String.self, forKey: .apiKey)
+            selectedModelIdentifier = try container.decodeIfPresent(String.self, forKey: .selectedModelIdentifier)
+            maxTokens = try container.decodeIfPresent(Int.self, forKey: .maxTokens)
+            additionalArguments = try container.decodeIfPresent([String].self, forKey: .additionalArguments)
+            memoryMode = try container.decodeIfPresent(MemoryMode.self, forKey: .memoryMode)
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case host, port, selectedModelIdentifier, maxTokens, additionalArguments
         case stopServerOnQuit, pythonEnvironmentPath, customModelCachePath
-        case manualModels, removedModelIdentifiers, serverKind, profiles
+        case manualModels, removedModelIdentifiers, serverKind, gateway, profiles
     }
 
     init(
@@ -299,7 +315,8 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         manualModels: [ModelDescriptor] = [],
         removedModelIdentifiers: [String] = [],
         serverKind: ServerKind = .mlxLM,
-        profiles: [ServerKind: ServerProfile] = [.mlxLM: .mlxLM, .mlxVLM: .mlxVLM, .lookAtMyQuant: .lookAtMyQuant, .strata: .strata]
+        gateway: GatewayProfile = .default,
+        profiles: [ServerKind: ServerProfile] = [:]
     ) {
         self.stopServerOnQuit = stopServerOnQuit
         self.pythonEnvironmentPath = pythonEnvironmentPath
@@ -307,6 +324,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         self.manualModels = manualModels
         self.removedModelIdentifiers = removedModelIdentifiers
         self.serverKind = serverKind
+        self.gateway = gateway
         self.profiles = profiles
         for kind in ServerKind.allCases where self.profiles[kind] == nil {
             self.profiles[kind] = .default(for: kind)
@@ -322,21 +340,45 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         removedModelIdentifiers = try container.decodeIfPresent([String].self, forKey: .removedModelIdentifiers) ?? []
         serverKind = try container.decodeIfPresent(ServerKind.self, forKey: .serverKind) ?? .mlxLM
 
-        var decodedProfiles = try container.decodeIfPresent([ServerKind: ServerProfile].self, forKey: .profiles) ?? [:]
-        if decodedProfiles.isEmpty {
-            let legacyProfile = ServerProfile(
-                host: try container.decodeIfPresent(String.self, forKey: .host) ?? ServerProfile.default(for: serverKind).host,
-                port: try container.decodeIfPresent(Int.self, forKey: .port) ?? ServerProfile.default(for: serverKind).port,
+        let legacyProfiles = try container.decodeIfPresent([ServerKind: DecodedServerProfile].self, forKey: .profiles) ?? [:]
+        var mappedProfiles: [ServerKind: ServerProfile] = [:]
+        for kind in ServerKind.allCases {
+            if let profile = legacyProfiles[kind] {
+                mappedProfiles[kind] = ServerProfile(
+                    selectedModelIdentifier: profile.selectedModelIdentifier,
+                    maxTokens: profile.maxTokens,
+                    additionalArguments: profile.additionalArguments ?? [],
+                    memoryMode: profile.memoryMode
+                )
+            } else {
+                mappedProfiles[kind] = .default
+            }
+        }
+
+        let flatHost = try container.decodeIfPresent(String.self, forKey: .host)
+        let flatPort = try container.decodeIfPresent(Int.self, forKey: .port)
+        if legacyProfiles.isEmpty {
+            mappedProfiles[serverKind] = ServerProfile(
                 selectedModelIdentifier: try container.decodeIfPresent(String.self, forKey: .selectedModelIdentifier),
                 maxTokens: try container.decodeIfPresent(Int.self, forKey: .maxTokens),
-                additionalArguments: try container.decodeIfPresent([String].self, forKey: .additionalArguments) ?? []
+                additionalArguments: try container.decodeIfPresent([String].self, forKey: .additionalArguments) ?? [],
+                memoryMode: nil
             )
-            decodedProfiles[serverKind] = legacyProfile
         }
-        for kind in ServerKind.allCases where decodedProfiles[kind] == nil {
-            decodedProfiles[kind] = .default(for: kind)
+        profiles = mappedProfiles
+
+        if let decodedGateway = try container.decodeIfPresent(GatewayProfile.self, forKey: .gateway) {
+            gateway = decodedGateway
+        } else {
+            let activeLegacy = legacyProfiles[serverKind]
+            let fallbackKey = activeLegacy?.apiKey
+                ?? ServerKind.allCases.compactMap { legacyProfiles[$0]?.apiKey }.first
+            gateway = GatewayProfile(
+                host: flatHost ?? activeLegacy?.host ?? GatewayProfile.default.host,
+                port: flatPort ?? activeLegacy?.port ?? GatewayProfile.default.port,
+                apiKey: fallbackKey
+            )
         }
-        profiles = decodedProfiles
     }
 
     func encode(to encoder: Encoder) throws {
@@ -347,12 +389,13 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         try container.encode(manualModels, forKey: .manualModels)
         try container.encode(removedModelIdentifiers, forKey: .removedModelIdentifiers)
         try container.encode(serverKind, forKey: .serverKind)
+        try container.encode(gateway, forKey: .gateway)
         try container.encode(profiles, forKey: .profiles)
 
         // Keep legacy flat fields for compatibility with older builds.
+        try container.encode(gateway.host, forKey: .host)
+        try container.encode(gateway.port, forKey: .port)
         let profile = activeProfile
-        try container.encode(profile.host, forKey: .host)
-        try container.encode(profile.port, forKey: .port)
         try container.encodeIfPresent(profile.selectedModelIdentifier, forKey: .selectedModelIdentifier)
         try container.encodeIfPresent(profile.maxTokens, forKey: .maxTokens)
         try container.encode(profile.additionalArguments, forKey: .additionalArguments)

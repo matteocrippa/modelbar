@@ -55,10 +55,28 @@ final class ServerLaunchArgumentsTests: XCTestCase {
     func testLookAtMyQuantServesTheLocalModelFolder() {
         var config = configuration(kind: .lookAtMyQuant, mode: .max)
         config.updateProfile(for: .lookAtMyQuant) { $0.additionalArguments = ["--reasoning-effort", "medium"] }
-        let args = ServerCoordinator.serverArguments(configuration: config, model: model)
+        let args = ServerCoordinator.serverArguments(configuration: config, model: model, backendPort: 19000)
         XCTAssertEqual(Array(args.prefix(6)), [
-            "serve", "/models/qwen3-8b", "--host", "127.0.0.1", "--port", "8083",
+            "serve", "/models/qwen3-8b", "--host", "127.0.0.1", "--port", "19000",
         ])
         XCTAssertEqual(Array(args.suffix(2)), ["--reasoning-effort", "medium"])
+    }
+
+    func testBackendsBindInternalLoopbackPortNotGatewayPort() throws {
+        for kind in [ServerKind.mlxLM, .mlxVLM, .lookAtMyQuant] {
+            let config = configuration(kind: kind, mode: .max)
+            let args = ServerCoordinator.serverArguments(configuration: config, model: model, backendPort: 19001)
+            let hostIndex = try XCTUnwrap(args.firstIndex(of: "--host"))
+            let portIndex = try XCTUnwrap(args.firstIndex(of: "--port"))
+            XCTAssertEqual(args[hostIndex + 1], "127.0.0.1")
+            XCTAssertEqual(args[portIndex + 1], "19001")
+        }
+        let strataArgs = ServerCoordinator.serverArguments(
+            configuration: configuration(kind: .strata, mode: .max),
+            model: model,
+            backendPort: 19002
+        )
+        let portIndex = try XCTUnwrap(strataArgs.firstIndex(of: "--port"))
+        XCTAssertEqual(strataArgs[portIndex + 1], "19002")
     }
 }

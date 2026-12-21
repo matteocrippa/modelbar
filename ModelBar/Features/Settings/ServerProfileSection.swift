@@ -10,30 +10,12 @@ struct ServerProfileSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Server Profile")
+            Text("Runtime Options")
                 .font(.headline)
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
 
             VStack(spacing: 8) {
-                Text("Host")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                TextField("Host", text: Binding(
-                    get: { profile.host },
-                    set: { newValue in appState.configuration.updateProfile(for: kind) { $0.host = newValue } }
-                ))
-                .textFieldStyle(.roundedBorder)
-
-                Text("Port")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                TextField("Port", value: Binding(
-                    get: { profile.port },
-                    set: { newValue in appState.configuration.updateProfile(for: kind) { $0.port = newValue } }
-                ), formatter: NumberFormatter())
-                .textFieldStyle(.roundedBorder)
-
                 Text("Additional Arguments")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

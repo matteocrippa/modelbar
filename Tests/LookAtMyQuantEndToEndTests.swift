@@ -46,8 +46,9 @@ final class LookAtMyQuantEndToEndTests: XCTestCase {
         let port = Self.freePort()
         var configuration = ServerConfiguration.default
         configuration.serverKind = .lookAtMyQuant
+        configuration.port = port
+        configuration.apiKey = "modelbar_e2e_key"
         configuration.updateProfile(for: .lookAtMyQuant) {
-            $0.port = port
             $0.memoryMode = .balanced
         }
 
@@ -80,9 +81,17 @@ final class LookAtMyQuantEndToEndTests: XCTestCase {
         )
 
         let base = URL(string: "http://127.0.0.1:\(port)")!
+        XCTAssertEqual(final.endpoint, base)
+
+        var unauthorized = URLRequest(url: base.appendingPathComponent("v1/models"))
+        unauthorized.timeoutInterval = 30
+        let (_, unauthorizedResponse) = try await URLSession.shared.data(for: unauthorized)
+        XCTAssertEqual((unauthorizedResponse as? HTTPURLResponse)?.statusCode, 401)
+
         var request = URLRequest(url: base.appendingPathComponent("v1/chat/completions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer modelbar_e2e_key", forHTTPHeaderField: "Authorization")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "messages": [["role": "user", "content": "Say hello in three words."]],
             "max_tokens": 16,
