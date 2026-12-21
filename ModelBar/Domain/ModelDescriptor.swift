@@ -14,6 +14,7 @@ struct ModelDescriptor: Identifiable, Codable, Hashable, Sendable {
     var quantization: String?
     var sizeBytes: Int64?
     var modality: ModelModality?
+    var runtimeKind: ServerKind?
 
     init(
         id: UUID = UUID(),
@@ -23,7 +24,8 @@ struct ModelDescriptor: Identifiable, Codable, Hashable, Sendable {
         source: ModelSource,
         quantization: String? = nil,
         sizeBytes: Int64? = nil,
-        modality: ModelModality? = nil
+        modality: ModelModality? = nil,
+        runtimeKind: ServerKind? = nil
     ) {
         self.id = id
         self.name = name
@@ -33,6 +35,7 @@ struct ModelDescriptor: Identifiable, Codable, Hashable, Sendable {
         self.quantization = quantization
         self.sizeBytes = sizeBytes
         self.modality = modality
+        self.runtimeKind = runtimeKind
     }
 
     var isVisionModel: Bool { modality == .vision }

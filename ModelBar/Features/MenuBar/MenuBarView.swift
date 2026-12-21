@@ -197,7 +197,9 @@ struct MenuBarView: View {
             return "Select a model to start."
         }
         if !appState.runtime.isValid(for: appState.configuration.serverKind) {
-            return "\(appState.configuration.serverKind.displayName) is not installed in the selected Python environment."
+            let kind = appState.configuration.serverKind
+            let location = kind.isMLX ? " in the selected Python environment" : ""
+            return "\(kind.displayName) is not installed\(location)."
         }
         return nil
     }

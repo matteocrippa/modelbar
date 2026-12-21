@@ -196,6 +196,7 @@ struct ServerProfileSection: View {
         switch kind {
         case .mlxLM: "e.g. --prompt-cache-size 10"
         case .mlxVLM: "e.g. --max-kv-size 8192"
+        case .lookAtMyQuant: "e.g. --reasoning-effort medium"
         case .strata: "e.g. --context 32k --parallel 2"
         }
     }

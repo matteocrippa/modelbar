@@ -3,12 +3,14 @@ import Foundation
 enum ServerKind: String, Codable, CaseIterable, Hashable, Sendable {
     case mlxLM = "mlx-lm"
     case mlxVLM = "mlx-vlm"
+    case lookAtMyQuant = "lookatmyquant"
     case strata = "strata"
 
     var displayName: String {
         switch self {
         case .mlxLM: "MLX LM"
         case .mlxVLM: "MLX VLM"
+        case .lookAtMyQuant: "LookAtMyQuant"
         case .strata: "Strata"
         }
     }
@@ -17,34 +19,51 @@ enum ServerKind: String, Codable, CaseIterable, Hashable, Sendable {
         switch self {
         case .mlxLM: "mlx_lm.server"
         case .mlxVLM: "mlx_vlm.server"
+        case .lookAtMyQuant: "lamq"
         case .strata: "strata"
         }
     }
 
+    /// Stock MLX server kinds. LookAtMyQuant is an MLX-family engine but runs
+    /// its own `lamq` server, so it is handled separately where `mlx_lm.server`
+    /// behavior (module flags, Python shim) does not apply.
     var isMLX: Bool {
         switch self {
         case .mlxLM, .mlxVLM: true
-        case .strata: false
+        case .lookAtMyQuant, .strata: false
         }
     }
 
     /// Whether the runtime executable accepts an API key for its HTTP server.
-    /// mlx-vlm reads `MLX_VLM_SERVER_API_KEY`; mlx-lm and strata have no such option.
+    /// mlx-vlm reads `MLX_VLM_SERVER_API_KEY`; LookAtMyQuant reads `LAMQ_API_KEY`;
+    /// mlx-lm and strata have no such option.
     var supportsAPIKey: Bool {
         switch self {
-        case .mlxVLM: true
+        case .mlxVLM, .lookAtMyQuant: true
         case .mlxLM, .strata: false
         }
     }
 
-    /// The canonical Hugging Face organization that publishes models for
-    /// this server kind. Used to scope model search.
-    var defaultHFAuthor: String {
+    /// Hugging Face search sources for models this server kind can serve.
+    /// MLX-family kinds share the stock MLX org plus the LookAtMyQuant
+    /// publisher and tag.
+    var defaultHFSearchSources: [HFSearchSource] {
         switch self {
-        case .mlxLM, .mlxVLM: "mlx-community"
-        case .strata: "strata-engine"
+        case .mlxLM, .mlxVLM, .lookAtMyQuant:
+            [
+                .author("mlx-community"),
+                .author("shinmegamiboson"),
+                .tag("lookatmyquant"),
+            ]
+        case .strata:
+            [.author("strata-engine")]
         }
     }
+}
+
+enum HFSearchSource: Hashable, Sendable {
+    case author(String)
+    case tag(String)
 }
 
 /// The high-level engine ecosystem the user picks. MLX groups the two Apple
@@ -69,12 +88,15 @@ extension ServerKind {
         self == .strata ? .strata : .mlx
     }
 
-    /// The MLX runtime that should serve a downloaded model from its detected
-    /// modality. Returns nil when the kind must not be changed automatically:
-    /// Strata is a separate engine ecosystem, and a model whose modality is
-    /// unknown (e.g. a manually entered ID) respects the explicit selection.
+    /// The MLX runtime that should serve a model. Returns nil when the kind
+    /// must not be changed automatically: Strata is a separate engine
+    /// ecosystem, and a model whose runtime is unknown (e.g. a manually
+    /// entered ID) respects the explicit selection.
     static func autoResolved(for model: ModelDescriptor, current: ServerKind) -> ServerKind? {
-        guard current.isMLX else { return nil }
+        guard current.engineFamily == .mlx else { return nil }
+        if let runtimeKind = model.runtimeKind, runtimeKind.engineFamily == .mlx {
+            return runtimeKind
+        }
         switch model.modality {
         case .vision: return .mlxVLM
         case .text: return .mlxLM
@@ -88,6 +110,9 @@ extension ServerKind {
     /// mlx-lm; discovered models are re-scanned and corrected after download.
     static func defaultMLXKind(for model: ModelDescriptor?) -> ServerKind {
         guard let model else { return .mlxLM }
+        if let runtimeKind = model.runtimeKind, runtimeKind.engineFamily == .mlx {
+            return runtimeKind
+        }
         return autoResolved(for: model, current: .mlxLM) ?? .mlxLM
     }
 }
@@ -121,6 +146,14 @@ struct ServerProfile: Codable, Hashable, Sendable {
         additionalArguments: []
     )
 
+    static let lookAtMyQuant = ServerProfile(
+        host: "127.0.0.1",
+        port: 8083,
+        selectedModelIdentifier: nil,
+        maxTokens: nil,
+        additionalArguments: []
+    )
+
     static let strata = ServerProfile(
         host: "127.0.0.1",
         port: 8082,
@@ -133,6 +166,7 @@ struct ServerProfile: Codable, Hashable, Sendable {
         switch kind {
         case .mlxLM: .mlxLM
         case .mlxVLM: .mlxVLM
+        case .lookAtMyQuant: .lookAtMyQuant
         case .strata: .strata
         }
     }
@@ -161,6 +195,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         profiles: [
             .mlxLM: .mlxLM,
             .mlxVLM: .mlxVLM,
+            .lookAtMyQuant: .lookAtMyQuant,
             .strata: .strata,
         ]
     )
@@ -264,7 +299,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         manualModels: [ModelDescriptor] = [],
         removedModelIdentifiers: [String] = [],
         serverKind: ServerKind = .mlxLM,
-        profiles: [ServerKind: ServerProfile] = [.mlxLM: .mlxLM, .mlxVLM: .mlxVLM, .strata: .strata]
+        profiles: [ServerKind: ServerProfile] = [.mlxLM: .mlxLM, .mlxVLM: .mlxVLM, .lookAtMyQuant: .lookAtMyQuant, .strata: .strata]
     ) {
         self.stopServerOnQuit = stopServerOnQuit
         self.pythonEnvironmentPath = pythonEnvironmentPath

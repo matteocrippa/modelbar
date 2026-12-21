@@ -290,6 +290,9 @@ actor ModelDownloadService {
     private static func selectHubFiles(tree: [HubRepoFile], siblings: [HubRepoFile], variantPaths: Set<String>) -> [HubRepoFile] {
         let known = tree.isEmpty ? siblings : tree
         let usable = known.filter { !isIgnoredHubFile($0.path) }
+        if isPackedHubRepo(known) {
+            return usable
+        }
         let others = usable.filter { !isWeightFile($0.path) && isRuntimeConfigFile($0.path) }
 
         if !variantPaths.isEmpty {
@@ -302,6 +305,17 @@ actor ModelDownloadService {
         let candidates = weights.map { HFModelResult.WeightFile(path: $0.path, size: $0.size) }
         let selectedPaths = Set(HFModelResult.makeVariants(from: candidates).first?.files.map(\.path) ?? [])
         return weights.filter { selectedPaths.contains($0.path) } + others
+    }
+
+    private static func isPackedHubRepo(_ files: [HubRepoFile]) -> Bool {
+        files.contains { file in
+            let path = file.path.lowercased()
+            return path == "artifact.json"
+                || path == "manifest.json"
+                || path == "lamq.json"
+                || path == "split.json"
+                || path.contains("_packed.")
+        }
     }
 
     private static func isWeightFile(_ path: String) -> Bool {

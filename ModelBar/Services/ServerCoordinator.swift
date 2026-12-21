@@ -79,7 +79,15 @@ actor ServerCoordinator {
 
         let arguments = Self.serverArguments(configuration: configuration, model: model)
         let launch: MLXLaunch.Spec
-        if serverKind.isMLX {
+        if serverKind == .lookAtMyQuant {
+            launch = MLXLaunch.resolve(
+                executable: executable,
+                arguments: arguments,
+                moduleName: "runtime_mlx.cli",
+                pythonPath: runtimeInfo.pythonPath,
+                memoryMode: configuration.effectiveMemoryMode
+            )
+        } else if serverKind.isMLX {
             launch = MLXLaunch.resolve(
                 executable: executable,
                 arguments: arguments,
@@ -156,6 +164,15 @@ actor ServerCoordinator {
             if let maxTokens = configuration.maxTokens {
                 args += ["--max-tokens", String(maxTokens)]
             }
+        case .lookAtMyQuant:
+            args = [
+                "serve", model.localPath?.path ?? model.identifier,
+                "--host", configuration.host,
+                "--port", String(configuration.port),
+            ]
+            if let maxTokens = configuration.maxTokens {
+                args += ["--max-tokens", String(maxTokens)]
+            }
         case .strata:
             // `strata serve` needs a profile JSON, so a downloaded model is
             // launched through `strata launch --model-path`, which accepts a
@@ -187,7 +204,14 @@ actor ServerCoordinator {
     /// Environment overrides needed to make the runtime enforce the key.
     static func apiKeyEnvironment(for configuration: ServerConfiguration) -> [String: String] {
         guard let key = effectiveAPIKey(for: configuration) else { return [:] }
-        return ["MLX_VLM_SERVER_API_KEY": key]
+        switch configuration.serverKind {
+        case .mlxVLM:
+            return ["MLX_VLM_SERVER_API_KEY": key]
+        case .lookAtMyQuant:
+            return ["LAMQ_API_KEY": key]
+        case .mlxLM, .strata:
+            return [:]
+        }
     }
 
     private func startEventPump(stream: AsyncStream<ProcessEvent>) {

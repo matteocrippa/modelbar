@@ -44,11 +44,21 @@ final class ServerLaunchArgumentsTests: XCTestCase {
     }
 
     func testMLXArgumentsDoNotChangeWithTheMemoryMode() {
-        for kind in [ServerKind.mlxLM, .mlxVLM] {
+        for kind in [ServerKind.mlxLM, .mlxVLM, .lookAtMyQuant] {
             let balanced = ServerCoordinator.serverArguments(configuration: configuration(kind: kind, mode: .balanced), model: model)
             let max = ServerCoordinator.serverArguments(configuration: configuration(kind: kind, mode: .max), model: model)
             XCTAssertEqual(balanced, max)
             XCTAssertFalse(balanced.contains("--set"))
         }
+    }
+
+    func testLookAtMyQuantServesTheLocalModelFolder() {
+        var config = configuration(kind: .lookAtMyQuant, mode: .max)
+        config.updateProfile(for: .lookAtMyQuant) { $0.additionalArguments = ["--reasoning-effort", "medium"] }
+        let args = ServerCoordinator.serverArguments(configuration: config, model: model)
+        XCTAssertEqual(Array(args.prefix(6)), [
+            "serve", "/models/qwen3-8b", "--host", "127.0.0.1", "--port", "8083",
+        ])
+        XCTAssertEqual(Array(args.suffix(2)), ["--reasoning-effort", "medium"])
     }
 }

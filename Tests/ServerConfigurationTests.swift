@@ -9,6 +9,7 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertEqual(config.port, 8080)
         XCTAssertEqual(config.profiles[.mlxLM]?.port, 8080)
         XCTAssertEqual(config.profiles[.mlxVLM]?.port, 8081)
+        XCTAssertEqual(config.profiles[.lookAtMyQuant]?.port, 8083)
         XCTAssertEqual(config.profiles[.strata]?.port, 8082)
         XCTAssertTrue(config.stopServerOnQuit)
         XCTAssertTrue(config.additionalArguments.isEmpty)
@@ -92,6 +93,7 @@ final class ServerConfigurationTests: XCTestCase {
 
     func testSupportsAPIKeyPerServerKind() {
         XCTAssertTrue(ServerKind.mlxVLM.supportsAPIKey)
+        XCTAssertTrue(ServerKind.lookAtMyQuant.supportsAPIKey)
         XCTAssertFalse(ServerKind.mlxLM.supportsAPIKey)
         XCTAssertFalse(ServerKind.strata.supportsAPIKey)
     }
@@ -152,7 +154,25 @@ final class ServerConfigurationTests: XCTestCase {
     func testEngineFamilyGroupsMLXRuntimes() {
         XCTAssertEqual(ServerKind.mlxLM.engineFamily, .mlx)
         XCTAssertEqual(ServerKind.mlxVLM.engineFamily, .mlx)
+        XCTAssertEqual(ServerKind.lookAtMyQuant.engineFamily, .mlx)
         XCTAssertEqual(ServerKind.strata.engineFamily, .strata)
+    }
+
+    func testAutoResolvedKindFollowsModelRuntimeKind() {
+        let lookAtMyQuant = ModelDescriptor(
+            name: "Qwen4",
+            identifier: "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
+            source: .discovered,
+            modality: .text,
+            runtimeKind: .lookAtMyQuant
+        )
+        let standard = ModelDescriptor(name: "Qwen3 8B", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
+
+        XCTAssertEqual(ServerKind.autoResolved(for: lookAtMyQuant, current: .mlxLM), .lookAtMyQuant)
+        XCTAssertEqual(ServerKind.autoResolved(for: lookAtMyQuant, current: .lookAtMyQuant), .lookAtMyQuant)
+        XCTAssertEqual(ServerKind.autoResolved(for: standard, current: .lookAtMyQuant), .mlxLM)
+        XCTAssertNil(ServerKind.autoResolved(for: lookAtMyQuant, current: .strata))
+        XCTAssertEqual(ServerKind.defaultMLXKind(for: lookAtMyQuant), .lookAtMyQuant)
     }
 
     func testDefaultMLXKindFollowsModalityAndDefaultsToLM() {

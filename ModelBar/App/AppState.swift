@@ -54,11 +54,14 @@ final class AppState {
         return size + size / 5 <= budget
     }
 
-    func searchHuggingFace(query: String, author: String?) async {
+    func searchHuggingFace(query: String) async {
         isSearchingHF = true
         hfSearchError = nil
         do {
-            hfSearchResults = try await hfSearch.search(query: query, author: author)
+            hfSearchResults = try await hfSearch.search(
+                query: query,
+                sources: configuration.serverKind.defaultHFSearchSources
+            )
         } catch {
             hfSearchError = error.localizedDescription
             hfSearchResults = []
@@ -106,14 +109,20 @@ final class AppState {
         modelError = nil
         let kind = configuration.serverKind
         do {
-            if kind.isMLX {
+            switch kind {
+            case .mlxLM, .mlxVLM:
                 guard let uv = Self.findExecutable("uv") else {
                     throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry, or set a Python environment path manually."])
                 }
                 let uvURL = URL(fileURLWithPath: uv)
                 try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "mlx-lm"])
                 try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "mlx-vlm"])
-            } else {
+            case .lookAtMyQuant:
+                guard let uv = Self.findExecutable("uv") else {
+                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
+                }
+                try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: ["tool", "install", "lookatmyquant"])
+            case .strata:
                 let tmpScript = FileManager.default.temporaryDirectory.appendingPathComponent("strata-install.sh")
                 try await runInstallProcess(executable: URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-fsSL", "--connect-timeout", "15", "--max-time", "120", "https://github.com/Niko1221/Strata/releases/latest/download/install.sh", "-o", tmpScript.path])
                 try await runInstallProcess(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [tmpScript.path])
@@ -146,14 +155,20 @@ final class AppState {
         modelError = nil
         let kind = configuration.serverKind
         do {
-            if kind.isMLX {
+            switch kind {
+            case .mlxLM, .mlxVLM:
                 guard let uv = Self.findExecutable("uv") else {
                     throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
                 }
                 let uvURL = URL(fileURLWithPath: uv)
                 try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "-U", "mlx-lm"])
                 try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "-U", "mlx-vlm"])
-            } else {
+            case .lookAtMyQuant:
+                guard let uv = Self.findExecutable("uv") else {
+                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
+                }
+                try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: ["tool", "install", "-U", "lookatmyquant"])
+            case .strata:
                 let tmpScript = FileManager.default.temporaryDirectory.appendingPathComponent("strata-install.sh")
                 try await runInstallProcess(executable: URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-fsSL", "--connect-timeout", "15", "--max-time", "120", "https://github.com/Niko1221/Strata/releases/latest/download/install.sh", "-o", tmpScript.path])
                 try await runInstallProcess(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [tmpScript.path])

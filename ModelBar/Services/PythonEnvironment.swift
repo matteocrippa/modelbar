@@ -13,6 +13,9 @@ actor PythonEnvironmentService {
         if kind == .strata {
             return await discoverStrataRuntime(configuredPath: configuredPath)
         }
+        if kind == .lookAtMyQuant {
+            return await discoverLookAtMyQuantRuntime(configuredPath: configuredPath)
+        }
         // When an explicit path is provided, honor it exclusively so a user-chosen
         // environment is not silently replaced by another one found on the system.
         let candidates: [URL]
@@ -162,6 +165,93 @@ actor PythonEnvironmentService {
             statusMessage: version.map { "Strata ready · strata \($0)" } ?? "Strata ready",
             checkedPaths: checked
         )
+    }
+
+    private func discoverLookAtMyQuantRuntime(configuredPath: String?) async -> RuntimeInfo {
+        var candidates: [URL] = []
+        if let configuredPath, !configuredPath.isEmpty {
+            let url = URL(fileURLWithPath: expandTilde(configuredPath))
+            var isDir: ObjCBool = false
+            if fileManager.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                candidates.append(url.appendingPathComponent("bin/lamq"))
+                candidates.append(url.appendingPathComponent("lamq"))
+            } else {
+                candidates.append(url)
+            }
+        } else {
+            let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            for component in pathEnv.split(separator: ":") {
+                candidates.append(URL(fileURLWithPath: String(component)).appendingPathComponent("lamq"))
+            }
+            let home = fileManager.homeDirectoryForCurrentUser
+            candidates.append(home.appendingPathComponent(".local/bin/lamq"))
+            candidates.append(home.appendingPathComponent(".local/share/uv/tools/lookatmyquant/bin/lamq"))
+            candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/lamq"))
+            candidates.append(URL(fileURLWithPath: "/usr/local/bin/lamq"))
+        }
+
+        var seen = Set<String>()
+        let unique = candidates.filter { url in
+            let path = url.standardizedFileURL.path
+            if seen.contains(path) { return false }
+            seen.insert(path)
+            return true
+        }
+        let checked = unique.map(\.path)
+        guard let binary = unique.first(where: { fileManager.isExecutableFile(atPath: $0.path) }) else {
+            let message: String
+            if let configuredPath, !configuredPath.isEmpty {
+                message = "lamq not found at \(URL(fileURLWithPath: expandTilde(configuredPath)).path)"
+            } else {
+                message = "LookAtMyQuant runtime not found. Install LookAtMyQuant or set a runtime path containing the lamq executable."
+            }
+            return RuntimeInfo(
+                pythonPath: nil,
+                environmentPath: nil,
+                mlxLMVersion: nil,
+                mlxLMExecutablePath: nil,
+                mlxVLMExecutablePath: nil,
+                strataExecutablePath: nil,
+                version: nil,
+                isValid: false,
+                statusMessage: message,
+                checkedPaths: checked
+            )
+        }
+
+        let resolvedBinary = binary.resolvingSymlinksInPath()
+        let realBin = resolvedBinary.deletingLastPathComponent()
+        let environment = realBin.deletingLastPathComponent()
+        let python = [
+            realBin.appendingPathComponent("python"),
+            realBin.appendingPathComponent("python3"),
+        ].first { fileManager.isExecutableFile(atPath: $0.path) }
+        let version: String?
+        if let python {
+            version = await packageVersion("lookatmyquant", python: python, environment: environment)
+        } else {
+            version = nil
+        }
+        return RuntimeInfo(
+            pythonPath: python,
+            environmentPath: environment,
+            mlxLMVersion: nil,
+            mlxLMExecutablePath: nil,
+            mlxVLMExecutablePath: nil,
+            lookAtMyQuantExecutablePath: binary,
+            strataExecutablePath: nil,
+            version: version,
+            isValid: true,
+            statusMessage: version.map { "LookAtMyQuant ready · lamq \($0)" } ?? "LookAtMyQuant ready",
+            checkedPaths: checked
+        )
+    }
+
+    private func packageVersion(_ package: String, python: URL, environment: URL) async -> String? {
+        let script = "from importlib.metadata import version; print(version('\(package)'))"
+        guard let output = await runPython(python, arguments: ["-c", script], environment: environment) else { return nil }
+        let version = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return version.isEmpty ? nil : version
     }
 
     private func strataVersion(binary: URL) async -> String? {

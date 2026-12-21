@@ -57,6 +57,29 @@ final class PythonEnvironmentTests: XCTestCase {
         XCTAssertNotNil(vlmInfo.executable(for: .mlxVLM))
     }
 
+    func testDiscoverLookAtMyQuantRuntimeFindsLamqAndVersion() async throws {
+        let env = tempRoot.appendingPathComponent("lamq-env")
+        _ = try makeExecutable("lamq-env/bin/lamq", contents: "#!/bin/sh\nexit 0\n")
+        _ = try makeExecutable("lamq-env/bin/python3", contents: "#!/bin/sh\necho 0.8.11\n")
+        let service = PythonEnvironmentService()
+        let info = await service.discoverRuntime(configuredPath: env.path, for: .lookAtMyQuant)
+
+        XCTAssertNotNil(info.executable(for: .lookAtMyQuant))
+        XCTAssertTrue(info.isValid(for: .lookAtMyQuant))
+        XCTAssertEqual(info.version, "0.8.11")
+        XCTAssertEqual(info.pythonPath, env.appendingPathComponent("bin/python3"))
+    }
+
+    func testDiscoverLookAtMyQuantRuntimeMissingReportsPath() async throws {
+        let env = tempRoot.appendingPathComponent("missing-lamq")
+        try FileManager.default.createDirectory(at: env, withIntermediateDirectories: true)
+        let service = PythonEnvironmentService()
+        let info = await service.discoverRuntime(configuredPath: env.path, for: .lookAtMyQuant)
+
+        XCTAssertFalse(info.isValid(for: .lookAtMyQuant))
+        XCTAssertTrue(info.statusMessage.contains("lamq not found"))
+    }
+
     func testProcessEnvironmentInjectsVirtualEnvAndPath() async throws {
         let env = try makeEnvironment(name: "path-env", executables: ["mlx_lm.server"])
         let service = PythonEnvironmentService()

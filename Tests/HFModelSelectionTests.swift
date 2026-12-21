@@ -41,4 +41,43 @@ final class HFModelSelectionTests: XCTestCase {
     func testEmptyInputReturnsNoVariants() {
         XCTAssertTrue(HFModelResult.makeVariants(from: []).isEmpty)
     }
+
+    func testPackedRepoKeepsEveryPackedFileInOneVariant() {
+        let variants = HFModelResult.makeVariants(from: [
+            file("layer_00_packed.safetensors", 100),
+            file("layer_01_packed.safetensors", 200),
+            file("embed_packed.safetensors", 50),
+        ], packed: true)
+        XCTAssertEqual(variants.count, 1)
+        XCTAssertEqual(variants.first?.files.count, 3)
+        XCTAssertEqual(variants.first?.sizeBytes, 350)
+    }
+
+    func testDetectsPackedLookAtMyQuantRepos() {
+        XCTAssertTrue(HFModelResult.isPackedRepo(
+            repoID: "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
+            tags: [],
+            paths: ["config.json"]
+        ))
+        XCTAssertTrue(HFModelResult.isPackedRepo(
+            repoID: "someone/model",
+            tags: ["lookatmyquant"],
+            paths: []
+        ))
+        XCTAssertTrue(HFModelResult.isPackedRepo(
+            repoID: "someone/model",
+            tags: [],
+            paths: ["artifact.json", "weights.bin"]
+        ))
+        XCTAssertTrue(HFModelResult.isPackedRepo(
+            repoID: "someone/model",
+            tags: [],
+            paths: ["manifest.json", "spine.safetensors"]
+        ))
+        XCTAssertFalse(HFModelResult.isPackedRepo(
+            repoID: "mlx-community/Qwen3-8B-4bit",
+            tags: ["mlx"],
+            paths: ["config.json", "model.safetensors"]
+        ))
+    }
 }

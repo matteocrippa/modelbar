@@ -62,7 +62,7 @@ struct PortConflictResolver: Sendable {
                 continue
             }
             let listener = Listener(pid: pid, command: command)
-            if Self.isMLXServerCommand(command) {
+            if Self.isManagedMLXServerCommand(command) {
                 mlxPIDs.append(listener)
             } else {
                 foreign.append(listener)
@@ -111,6 +111,18 @@ struct PortConflictResolver: Sendable {
         return lower.contains("mlx_lm.server") || lower.contains("mlx_vlm.server")
     }
 
+    /// LookAtMyQuant serves through `lamq serve` or the memory shim wrapping
+    /// `runtime_mlx.cli`; both belong to the MLX family and can be reclaimed.
+    static func isLookAtMyQuantServerCommand(_ command: String) -> Bool {
+        let lower = command.lowercased()
+        return lower.contains("runtime_mlx.cli serve")
+            || (lower.contains("lamq") && lower.contains(" serve"))
+    }
+
+    static func isManagedMLXServerCommand(_ command: String) -> Bool {
+        isMLXServerCommand(command) || isLookAtMyQuantServerCommand(command)
+    }
+
     /// Strata's detached server keeps running after the launcher exits, so a
     /// leftover one blocks the port exactly like a stale MLX server would.
     static func isStrataServerCommand(_ command: String) -> Bool {
@@ -130,7 +142,7 @@ struct PortConflictResolver: Sendable {
             if !sentKill, ContinuousClock.now >= killDeadline {
                 for pid in pids {
                     let command = await commandLine(for: pid) ?? ""
-                    guard Self.isMLXServerCommand(command) else { continue }
+                    guard Self.isManagedMLXServerCommand(command) else { continue }
                     log("Escalating to SIGKILL for pid \(pid)")
                     _ = sendSignal(pid, SIGKILL)
                 }

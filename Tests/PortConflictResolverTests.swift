@@ -172,6 +172,17 @@ final class PortConflictResolverTests: XCTestCase {
         }
     }
 
+    func testRecognizesLookAtMyQuantServerCommand() {
+        XCTAssertTrue(PortConflictResolver.isLookAtMyQuantServerCommand(
+            "/Users/x/.local/bin/lamq serve shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB --host 127.0.0.1 --port 8083"
+        ))
+        XCTAssertTrue(PortConflictResolver.isLookAtMyQuantServerCommand(
+            "/Users/x/.local/share/uv/tools/lookatmyquant/bin/python -c <shim> runtime_mlx.cli serve /models/qwen4 --port 8083"
+        ))
+        XCTAssertFalse(PortConflictResolver.isLookAtMyQuantServerCommand("mlx_lm.server --port 8080"))
+        XCTAssertTrue(PortConflictResolver.isManagedMLXServerCommand("mlx_lm.server --port 8080"))
+    }
+
     func testRecognizesStrataServerCommand() {
         XCTAssertTrue(PortConflictResolver.isStrataServerCommand(
             "/Users/x/.local/share/strata/terminal/0.1.77/python/bin/python3 -m serve.server --engine strata --config /Users/x/.local/state/strata/launch/balanced-32k.json --host 127.0.0.1 --port 8097"

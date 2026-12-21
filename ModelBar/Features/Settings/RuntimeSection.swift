@@ -27,7 +27,7 @@ struct RuntimeSection: View {
                                 Text("Installing…")
                             }
                         } else {
-                            Text(kind == .strata ? "Install Strata" : "Install MLX")
+                            Text(installButtonTitle)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -57,6 +57,14 @@ struct RuntimeSection: View {
             await appState.checkForRuntimeUpdates()
         }
     }
+
+    private var installButtonTitle: String {
+        switch kind {
+        case .mlxLM, .mlxVLM: "Install MLX"
+        case .lookAtMyQuant: "Install LookAtMyQuant"
+        case .strata: "Install Strata"
+        }
+    }
 }
 
 struct RuntimeAdvancedSection: View {
@@ -71,7 +79,7 @@ struct RuntimeAdvancedSection: View {
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)
 
-            Text(kind == .strata ? "Strata Runtime Path" : "Python Environment Path")
+            Text(runtimePathLabel)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             HStack {
@@ -94,12 +102,18 @@ struct RuntimeAdvancedSection: View {
         }
     }
 
+    private var runtimePathLabel: String {
+        switch kind {
+        case .mlxLM, .mlxVLM: "Python Environment Path"
+        case .lookAtMyQuant: "LookAtMyQuant Runtime Path"
+        case .strata: "Strata Runtime Path"
+        }
+    }
+
     private func selectPythonPath() {
         let panel = NSOpenPanel()
-        panel.title = "Select \(kind == .strata ? "Strata" : "Python") Environment"
-        panel.message = kind == .strata
-            ? "Choose a directory containing the strata executable"
-            : "Choose a Python environment containing bin/mlx_lm.server or bin/mlx_vlm.server"
+        panel.title = "Select \(runtimeName) Environment"
+        panel.message = runtimePathPrompt
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowedContentTypes = []
@@ -109,6 +123,22 @@ struct RuntimeAdvancedSection: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         appState.configuration.pythonEnvironmentPath = url.path
         Task { await appState.refreshRuntime() }
+    }
+
+    private var runtimeName: String {
+        switch kind {
+        case .mlxLM, .mlxVLM: "Python"
+        case .lookAtMyQuant: "LookAtMyQuant"
+        case .strata: "Strata"
+        }
+    }
+
+    private var runtimePathPrompt: String {
+        switch kind {
+        case .mlxLM, .mlxVLM: "Choose a Python environment containing bin/mlx_lm.server or bin/mlx_vlm.server"
+        case .lookAtMyQuant: "Choose a directory containing bin/lamq"
+        case .strata: "Choose a directory containing the strata executable"
+        }
     }
 }
 

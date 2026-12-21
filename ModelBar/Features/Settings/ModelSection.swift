@@ -24,7 +24,7 @@ struct ModelSection: View {
     private var remoteResults: [HFModelResult] {
         appState.hfSearchResults
             .filter { !localIdentifiers.contains($0.repoID.lowercased()) }
-            .prefix(10)
+            .prefix(15)
             .map { $0 }
     }
 
@@ -88,10 +88,7 @@ struct ModelSection: View {
                     return
                 }
             }
-            await appState.searchHuggingFace(
-                query: trimmedQuery,
-                author: appState.configuration.serverKind.defaultHFAuthor
-            )
+            await appState.searchHuggingFace(query: trimmedQuery)
         }
         .confirmationDialog(
             "Delete \(modelToDelete?.name ?? "model") from disk?",

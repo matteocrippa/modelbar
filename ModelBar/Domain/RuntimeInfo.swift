@@ -6,6 +6,7 @@ struct RuntimeInfo: Equatable, Sendable {
     var mlxLMVersion: String?
     var mlxLMExecutablePath: URL?
     var mlxVLMExecutablePath: URL?
+    var lookAtMyQuantExecutablePath: URL? = nil
     var strataExecutablePath: URL?
     var version: String?
     var isValid: Bool
@@ -31,6 +32,7 @@ struct RuntimeInfo: Equatable, Sendable {
         switch kind {
         case .mlxLM: mlxLMExecutablePath
         case .mlxVLM: mlxVLMExecutablePath
+        case .lookAtMyQuant: lookAtMyQuantExecutablePath
         case .strata: strataExecutablePath
         }
     }
@@ -50,7 +52,7 @@ struct RuntimeInfo: Equatable, Sendable {
             return "\(kind.displayName) ready"
         }
         switch kind {
-        case .mlxLM, .mlxVLM:
+        case .mlxLM, .mlxVLM, .lookAtMyQuant:
             return "\(kind.displayName) not found in selected environment"
         case .strata:
             return "strata not found. Install Strata or set a runtime path containing the strata executable."

@@ -13,6 +13,11 @@ final class APIKeyPropagationTests: XCTestCase {
         config.serverKind = .mlxLM
         XCTAssertNil(ServerCoordinator.effectiveAPIKey(for: config))
         XCTAssertTrue(ServerCoordinator.apiKeyEnvironment(for: config).isEmpty)
+
+        config.serverKind = .lookAtMyQuant
+        config.apiKey = "modelbar_test"
+        XCTAssertEqual(ServerCoordinator.effectiveAPIKey(for: config), "modelbar_test")
+        XCTAssertEqual(ServerCoordinator.apiKeyEnvironment(for: config), ["LAMQ_API_KEY": "modelbar_test"])
     }
 
     func testBlankKeyIsIgnored() {

@@ -29,6 +29,7 @@ final class ModelDiscoveryTests: XCTestCase {
         XCTAssertEqual(models.first?.source, .discovered)
         XCTAssertEqual(models.first?.quantization, "4-bit g64")
         XCTAssertEqual(models.first?.modality, .text)
+        XCTAssertNil(models.first?.runtimeKind)
     }
 
     func testDetectsVisionModelAsVLMModality() async throws {
@@ -87,6 +88,55 @@ final class ModelDiscoveryTests: XCTestCase {
 
         XCTAssertEqual(models.count, 1)
         XCTAssertEqual(models.first?.name, "qwen")
+    }
+
+    func testDiscoversPackedLookAtMyQuantRepoFromManifest() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+        let snapshot = hub.appendingPathComponent("models--shinmegamiboson--Sovereign-Inkling-2-Mini-12.8GB/snapshots/abc123")
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+
+        let manifest: [String: Any] = ["format": "inkling2-packed-v1"]
+        try JSONSerialization.data(withJSONObject: manifest)
+            .write(to: snapshot.appendingPathComponent("manifest.json"))
+        try Data().write(to: snapshot.appendingPathComponent("layer_00_packed.npz"))
+        let refsDir = hub.appendingPathComponent("models--shinmegamiboson--Sovereign-Inkling-2-Mini-12.8GB/refs")
+        try fm.createDirectory(at: refsDir, withIntermediateDirectories: true)
+        try "abc123".write(to: refsDir.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: hub.path, kind: .lookAtMyQuant)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertEqual(models.first?.identifier, "shinmegamiboson/Sovereign-Inkling-2-Mini-12.8GB")
+        XCTAssertEqual(models.first?.runtimeKind, .lookAtMyQuant)
+        XCTAssertEqual(models.first?.modality, .text)
+        XCTAssertEqual(models.first?.sizeBytes, 0)
+    }
+
+    func testDiscoversLookAtMyQuantRepoWithQuantizedConfig() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+        let snapshot = hub.appendingPathComponent("models--shinmegamiboson--Qwen3.5-4B-LookAtMyQuant-1.2GB/snapshots/abc123")
+        try fm.createDirectory(at: snapshot, withIntermediateDirectories: true)
+
+        let config: [String: Any] = ["model_type": "qwen3_5"]
+        try JSONSerialization.data(withJSONObject: config).write(to: snapshot.appendingPathComponent("config.json"))
+        try Data().write(to: snapshot.appendingPathComponent("artifact.json"))
+        try Data(count: 1024).write(to: snapshot.appendingPathComponent("weights.bin"))
+        let refsDir = hub.appendingPathComponent("models--shinmegamiboson--Qwen3.5-4B-LookAtMyQuant-1.2GB/refs")
+        try fm.createDirectory(at: refsDir, withIntermediateDirectories: true)
+        try "abc123".write(to: refsDir.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverModels(customCachePath: hub.path)
+
+        XCTAssertEqual(models.count, 1)
+        XCTAssertEqual(models.first?.runtimeKind, .lookAtMyQuant)
+        XCTAssertEqual(models.first?.sizeBytes, 1024)
+        XCTAssertEqual(models.first?.modality, .text)
     }
 
     func testIgnoresNonMLXRepoWithoutIndicators() async throws {

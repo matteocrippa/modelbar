@@ -111,7 +111,7 @@ actor ModelDiscoveryService {
         var models: [ModelDescriptor] = []
         var cache: [String: CachedRepository] = [:]
         for entry in entries where entry.lastPathComponent.hasPrefix("models--") {
-            let key = "mlx2|\(entry.standardizedFileURL.path)"
+            let key = "mlx3|\(entry.standardizedFileURL.path)"
             let snapshotDate = latestSnapshotDate(in: entry, fileManager: fileManager) ?? .distantPast
             let descriptor: ModelDescriptor?
             if let cached = previous[key], cached.snapshotDate == snapshotDate {
@@ -213,8 +213,34 @@ actor ModelDiscoveryService {
 
         guard let snapshot = resolveSnapshot(in: repoURL, fileManager: fileManager) else { return nil }
         let configURL = snapshot.appendingPathComponent("config.json")
-        guard fileManager.fileExists(atPath: configURL.path) else { return nil }
+        let displayName = identifier.split(separator: "/").last.map(String.init) ?? identifier
 
+        if isLookAtMyQuantModel(snapshotDir: snapshot, identifier: identifier, fileManager: fileManager) {
+            guard hasModelWeightFiles(in: snapshot, fileManager: fileManager) else { return nil }
+            let metadata: ModelMetadata
+            if fileManager.fileExists(atPath: configURL.path) {
+                metadata = readModelMetadata(configURL: configURL, identifier: identifier, fileManager: fileManager)
+            } else {
+                metadata = ModelMetadata(
+                    displayName: displayName,
+                    quantization: inferQuantization(from: identifier),
+                    isMLXCompatible: true,
+                    modality: .text
+                )
+            }
+            return ModelDescriptor(
+                name: metadata.displayName,
+                identifier: identifier,
+                localPath: snapshot,
+                source: .discovered,
+                quantization: metadata.quantization,
+                sizeBytes: totalWeightBytes(in: snapshot, fileManager: fileManager),
+                modality: metadata.modality,
+                runtimeKind: .lookAtMyQuant
+            )
+        }
+
+        guard fileManager.fileExists(atPath: configURL.path) else { return nil }
         let metadata = readModelMetadata(configURL: configURL, identifier: identifier, fileManager: fileManager)
         guard metadata.isMLXCompatible else { return nil }
 
@@ -229,15 +255,39 @@ actor ModelDiscoveryService {
         )
     }
 
+    /// Packed LookAtMyQuant checkpoints carry an artifact/manifest marker
+    /// instead of an MLX quantization config. The publisher's repos also name
+    /// the format in the identifier.
+    private static func isLookAtMyQuantModel(snapshotDir: URL, identifier: String, fileManager: FileManager) -> Bool {
+        if identifier.lowercased().contains("lookatmyquant") { return true }
+        for marker in ["artifact.json", "lamq.json", "split.json"] {
+            if fileManager.fileExists(atPath: snapshotDir.appendingPathComponent(marker).path) {
+                return true
+            }
+        }
+        let manifestURL = snapshotDir.appendingPathComponent("manifest.json")
+        guard let data = try? Data(contentsOf: manifestURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let format = (json["format"] as? String)?.lowercased() else { return false }
+        let knownFormats = ["inkling", "turbo4", "qwen4", "mistral5", "deepseek", "lamq"]
+        return knownFormats.contains { format.hasPrefix($0) }
+    }
+
     private static func totalWeightBytes(in directory: URL, fileManager: FileManager) -> Int64? {
-        guard let files = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return nil }
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
         var total: Int64 = 0
         var found = false
-        for url in files {
+        for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
             guard ext == "safetensors" || ext == "npz" || ext == "bin" || ext == "mlx" else { continue }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            total += Int64(size)
+            let resolved = url.resolvingSymlinksInPath()
+            let values = try? resolved.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values?.isRegularFile ?? true else { continue }
+            total += Int64(values?.fileSize ?? 0)
             found = true
         }
         return found ? total : nil

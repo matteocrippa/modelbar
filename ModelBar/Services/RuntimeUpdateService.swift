@@ -17,6 +17,8 @@ actor RuntimeUpdateService {
             return await pypiVersion(package: "mlx-lm")
         case .mlxVLM:
             return await pypiVersion(package: "mlx-vlm")
+        case .lookAtMyQuant:
+            return await pypiVersion(package: "lookatmyquant")
         case .strata:
             return await gitHubLatestReleaseVersion(repository: "Niko1221/Strata")
         }
