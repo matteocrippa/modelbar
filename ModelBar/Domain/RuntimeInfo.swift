@@ -4,6 +4,7 @@ struct RuntimeInfo: Equatable, Sendable {
     var pythonPath: URL?
     var environmentPath: URL?
     var mlxLMVersion: String?
+    var mlxVLMVersion: String? = nil
     var mlxLMExecutablePath: URL?
     var mlxVLMExecutablePath: URL?
     var lookAtMyQuantExecutablePath: URL? = nil
@@ -41,13 +42,31 @@ struct RuntimeInfo: Equatable, Sendable {
         executable(for: kind) != nil
     }
 
+    /// Installed version for this specific runtime, when known.
+    func installedVersion(for kind: ServerKind) -> String? {
+        switch kind {
+        case .mlxLM: mlxLMVersion
+        case .mlxVLM: mlxVLMVersion
+        case .lookAtMyQuant, .strata: version
+        }
+    }
+
     func statusMessage(for kind: ServerKind) -> String {
         if isValid(for: kind) {
-            if let version {
+            if kind == .mlxLM, let mlxLMVersion {
+                return "MLX LM ready · mlx-lm \(mlxLMVersion)"
+            }
+            if kind == .mlxVLM, let mlxVLMVersion {
+                return "MLX VLM ready · mlx-vlm \(mlxVLMVersion)"
+            }
+            if kind.isMLX == false, let version {
                 return "\(kind.displayName) ready · \(kind.executableName) \(version)"
             }
-            if kind.isMLX, let mlxLMVersion {
+            if let mlxLMVersion {
                 return "\(kind.displayName) ready · mlx-lm \(mlxLMVersion)"
+            }
+            if let mlxVLMVersion {
+                return "\(kind.displayName) ready · mlx-vlm \(mlxVLMVersion)"
             }
             return "\(kind.displayName) ready"
         }

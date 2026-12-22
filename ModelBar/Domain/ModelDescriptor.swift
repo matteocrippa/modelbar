@@ -40,8 +40,16 @@ struct ModelDescriptor: Identifiable, Codable, Hashable, Sendable {
 
     var isVisionModel: Bool { modality == .vision }
 
+    /// Runtime that will serve this model, for display and resolution.
+    var resolvedRuntimeName: String? {
+        (ServerKind.resolvedRuntime(for: self) ?? runtimeKind)?.displayName
+    }
+
     var displaySubtitle: String {
         var parts: [String] = []
+        if let runtimeName = resolvedRuntimeName, !runtimeName.isEmpty {
+            parts.append(runtimeName)
+        }
         if let quantization, !quantization.isEmpty {
             parts.append(quantization)
         }

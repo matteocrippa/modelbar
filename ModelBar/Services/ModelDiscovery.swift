@@ -27,6 +27,25 @@ actor ModelDiscoveryService {
         return scanned.models
     }
 
+    /// Every model the app can serve, regardless of which runtime will launch
+    /// it. The runtime is resolved from the selected model afterwards.
+    func discoverAllModels(customCachePath: String?) async -> [ModelDescriptor] {
+        let mlxModels = await discoverModels(customCachePath: customCachePath, kind: .mlxLM)
+        let strataModels = await discoverModels(customCachePath: customCachePath, kind: .strata)
+        var byIdentifier: [String: ModelDescriptor] = [:]
+        for model in mlxModels + strataModels {
+            let key = model.identifier.lowercased()
+            if let existing = byIdentifier[key] {
+                if existing.runtimeKind == nil && model.runtimeKind != nil {
+                    byIdentifier[key] = model
+                }
+            } else {
+                byIdentifier[key] = model
+            }
+        }
+        return byIdentifier.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
     private func discoverStrataModels(customCachePath: String?) async -> [ModelDescriptor] {
         var models: [ModelDescriptor] = []
         let hfCacheURL = resolveCacheURL(customCachePath: customCachePath)
@@ -147,7 +166,8 @@ actor ModelDiscoveryService {
                 localPath: url,
                 source: .discovered,
                 quantization: nil,
-                sizeBytes: size
+                sizeBytes: size,
+                runtimeKind: .strata
             ))
         }
         return models
@@ -189,7 +209,8 @@ actor ModelDiscoveryService {
             localPath: snapshot,
             source: .discovered,
             quantization: nil,
-            sizeBytes: totalWeightBytes(in: snapshot, fileManager: fileManager)
+            sizeBytes: totalWeightBytes(in: snapshot, fileManager: fileManager),
+            runtimeKind: .strata
         )
     }
 

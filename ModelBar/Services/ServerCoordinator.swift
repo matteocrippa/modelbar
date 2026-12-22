@@ -12,6 +12,7 @@ actor ServerCoordinator {
         var logs: [String]
         var runtime: RuntimeInfo
         var tokensPerSecond: Double?
+        var kind: ServerKind
     }
 
     private let logger = Logger(subsystem: "ai.modelbar", category: "ServerCoordinator")
@@ -43,13 +44,15 @@ actor ServerCoordinator {
             lastError: lastError,
             logs: logs,
             runtime: runtime,
-            tokensPerSecond: tokensPerSecond
+            tokensPerSecond: tokensPerSecond,
+            kind: launchedKind
         )
     }
 
-    func refreshRuntime(configuredPath: String?, for kind: ServerKind) async -> RuntimeInfo {
-        runtime = await runtimeService.discoverRuntime(configuredPath: configuredPath, for: kind)
-        return runtime
+    /// Discovers a runtime without changing the coordinator's active runtime
+    /// (used to show the status of every runtime in Settings).
+    func probeRuntime(configuredPath: String?, for kind: ServerKind) async -> RuntimeInfo {
+        await runtimeService.discoverRuntime(configuredPath: configuredPath, for: kind)
     }
 
     func start(configuration: ServerConfiguration, model: ModelDescriptor) async -> Snapshot {
@@ -58,7 +61,7 @@ actor ServerCoordinator {
             return snapshot()
         }
 
-        let runtimeInfo = await runtimeService.discoverRuntime(configuredPath: configuration.pythonEnvironmentPath, for: configuration.serverKind)
+        let runtimeInfo = await runtimeService.discoverRuntime(configuredPath: configuration.activeProfile.runtimePath, for: configuration.serverKind)
         runtime = runtimeInfo
         let serverKind = configuration.serverKind
         launchedKind = serverKind

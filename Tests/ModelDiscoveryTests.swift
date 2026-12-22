@@ -88,6 +88,37 @@ final class ModelDiscoveryTests: XCTestCase {
 
         XCTAssertEqual(models.count, 1)
         XCTAssertEqual(models.first?.name, "qwen")
+        XCTAssertEqual(models.first?.runtimeKind, .strata)
+    }
+
+    func testDiscoversAllModelsAcrossRuntimes() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let hub = temp.appendingPathComponent("hub")
+
+        let mlxSnapshot = hub.appendingPathComponent("models--mlx-community--Test-4bit/snapshots/abc123")
+        try fm.createDirectory(at: mlxSnapshot, withIntermediateDirectories: true)
+        let config: [String: Any] = ["model_type": "llama", "quantization": ["bits": 4, "group_size": 64]]
+        try JSONSerialization.data(withJSONObject: config).write(to: mlxSnapshot.appendingPathComponent("config.json"))
+        try Data().write(to: mlxSnapshot.appendingPathComponent("model.safetensors"))
+        try fm.createDirectory(at: hub.appendingPathComponent("models--mlx-community--Test-4bit/refs"), withIntermediateDirectories: true)
+        try "abc123".write(to: hub.appendingPathComponent("models--mlx-community--Test-4bit/refs/main"), atomically: true, encoding: .utf8)
+
+        let strataSnapshot = hub.appendingPathComponent("models--strata-engine--Qwen4-Strata/snapshots/def456")
+        try fm.createDirectory(at: strataSnapshot, withIntermediateDirectories: true)
+        try Data().write(to: strataSnapshot.appendingPathComponent("model.safetensors"))
+        try fm.createDirectory(at: hub.appendingPathComponent("models--strata-engine--Qwen4-Strata/refs"), withIntermediateDirectories: true)
+        try "def456".write(to: hub.appendingPathComponent("models--strata-engine--Qwen4-Strata/refs/main"), atomically: true, encoding: .utf8)
+
+        let service = ModelDiscoveryService(fileManager: fm)
+        let models = await service.discoverAllModels(customCachePath: hub.path)
+
+        XCTAssertEqual(models.count, 2)
+        let mlxModel = try XCTUnwrap(models.first { $0.identifier == "mlx-community/Test-4bit" })
+        XCTAssertNil(mlxModel.runtimeKind)
+        XCTAssertEqual(mlxModel.modality, .text)
+        let strataModel = try XCTUnwrap(models.first { $0.identifier == "strata-engine/Qwen4-Strata" })
+        XCTAssertEqual(strataModel.runtimeKind, .strata)
     }
 
     func testDiscoversPackedLookAtMyQuantRepoFromManifest() async throws {

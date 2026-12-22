@@ -164,33 +164,18 @@ final class ServerConfigurationTests: XCTestCase {
         XCTAssertTrue(removed.isEmpty)
     }
 
-    func testAutoResolvedKindFollowsModelModality() {
+    func testResolvedRuntimeFollowsModelModality() {
         let vision = ModelDescriptor(name: "VL", identifier: "mlx-community/Qwen-VL-4bit", source: .discovered, modality: .vision)
         let text = ModelDescriptor(name: "LM", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
         let unknown = ModelDescriptor(name: "Manual", identifier: "foo/bar", source: .manual)
 
-        XCTAssertEqual(ServerKind.autoResolved(for: vision, current: .mlxLM), .mlxVLM)
-        XCTAssertEqual(ServerKind.autoResolved(for: vision, current: .mlxVLM), .mlxVLM)
-        XCTAssertEqual(ServerKind.autoResolved(for: text, current: .mlxVLM), .mlxLM)
-        XCTAssertEqual(ServerKind.autoResolved(for: text, current: .mlxLM), .mlxLM)
-
-        // Never cross the Strata ecosystem automatically.
-        XCTAssertNil(ServerKind.autoResolved(for: vision, current: .strata))
-        XCTAssertNil(ServerKind.autoResolved(for: text, current: .strata))
-
-        // Unknown modality (manual ID / not yet scanned) respects the picked runtime.
-        XCTAssertNil(ServerKind.autoResolved(for: unknown, current: .mlxLM))
-        XCTAssertNil(ServerKind.autoResolved(for: unknown, current: .mlxVLM))
+        XCTAssertEqual(ServerKind.resolvedRuntime(for: vision), .mlxVLM)
+        XCTAssertEqual(ServerKind.resolvedRuntime(for: text), .mlxLM)
+        // Unknown modality (manual ID / not yet scanned) keeps the current runtime.
+        XCTAssertNil(ServerKind.resolvedRuntime(for: unknown))
     }
 
-    func testEngineFamilyGroupsMLXRuntimes() {
-        XCTAssertEqual(ServerKind.mlxLM.engineFamily, .mlx)
-        XCTAssertEqual(ServerKind.mlxVLM.engineFamily, .mlx)
-        XCTAssertEqual(ServerKind.lookAtMyQuant.engineFamily, .mlx)
-        XCTAssertEqual(ServerKind.strata.engineFamily, .strata)
-    }
-
-    func testAutoResolvedKindFollowsModelRuntimeKind() {
+    func testResolvedRuntimeFollowsTaggedRuntimeKind() {
         let lookAtMyQuant = ModelDescriptor(
             name: "Qwen4",
             identifier: "shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-14.0GB",
@@ -198,23 +183,52 @@ final class ServerConfigurationTests: XCTestCase {
             modality: .text,
             runtimeKind: .lookAtMyQuant
         )
+        let strata = ModelDescriptor(
+            name: "Qwen4 Strata",
+            identifier: "strata-engine/Qwen4-35B-A3B-Strata",
+            source: .discovered,
+            modality: .text,
+            runtimeKind: .strata
+        )
         let standard = ModelDescriptor(name: "Qwen3 8B", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
 
-        XCTAssertEqual(ServerKind.autoResolved(for: lookAtMyQuant, current: .mlxLM), .lookAtMyQuant)
-        XCTAssertEqual(ServerKind.autoResolved(for: lookAtMyQuant, current: .lookAtMyQuant), .lookAtMyQuant)
-        XCTAssertEqual(ServerKind.autoResolved(for: standard, current: .lookAtMyQuant), .mlxLM)
-        XCTAssertNil(ServerKind.autoResolved(for: lookAtMyQuant, current: .strata))
-        XCTAssertEqual(ServerKind.defaultMLXKind(for: lookAtMyQuant), .lookAtMyQuant)
+        XCTAssertEqual(ServerKind.resolvedRuntime(for: lookAtMyQuant), .lookAtMyQuant)
+        XCTAssertEqual(ServerKind.resolvedRuntime(for: strata), .strata)
+        XCTAssertEqual(ServerKind.resolvedRuntime(for: standard), .mlxLM)
     }
 
-    func testDefaultMLXKindFollowsModalityAndDefaultsToLM() {
-        let vision = ModelDescriptor(name: "VL", identifier: "mlx-community/Qwen-VL-4bit", source: .discovered, modality: .vision)
-        let text = ModelDescriptor(name: "LM", identifier: "mlx-community/Qwen3-8B-4bit", source: .discovered, modality: .text)
-        let unknown = ModelDescriptor(name: "Manual", identifier: "foo/bar", source: .manual)
+    func testRuntimePathIsStoredPerProfile() throws {
+        var config = ServerConfiguration.default
+        config.updateProfile(for: .lookAtMyQuant) { $0.runtimePath = "/Users/me/lamq" }
+        config.updateProfile(for: .strata) { $0.runtimePath = "/Users/me/strata" }
+        config.serverKind = .strata
 
-        XCTAssertEqual(ServerKind.defaultMLXKind(for: vision), .mlxVLM)
-        XCTAssertEqual(ServerKind.defaultMLXKind(for: text), .mlxLM)
-        XCTAssertEqual(ServerKind.defaultMLXKind(for: unknown), .mlxLM)
-        XCTAssertEqual(ServerKind.defaultMLXKind(for: nil), .mlxLM)
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: try JSONEncoder().encode(config))
+        XCTAssertEqual(decoded.runtimePath(for: .lookAtMyQuant), "/Users/me/lamq")
+        XCTAssertEqual(decoded.runtimePath(for: .strata), "/Users/me/strata")
+        XCTAssertNil(decoded.runtimePath(for: .mlxLM))
+    }
+
+    func testLegacyFlatRuntimePathMigratesToMLXProfiles() throws {
+        let json = """
+        {
+          "serverKind": "mlx-lm",
+          "pythonEnvironmentPath": "/Users/me/mlx-venv",
+          "profiles": ["mlx-lm", {}]
+        }
+        """
+        let decoded = try JSONDecoder().decode(ServerConfiguration.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.runtimePath(for: .mlxLM), "/Users/me/mlx-venv")
+        XCTAssertEqual(decoded.runtimePath(for: .mlxVLM), "/Users/me/mlx-venv")
+        XCTAssertNil(decoded.runtimePath(for: .strata))
+    }
+
+    func testAllHFSearchSourcesCoverEveryRuntime() {
+        let sources = ServerKind.allHFSearchSources
+        XCTAssertTrue(sources.contains(.author("mlx-community")))
+        XCTAssertTrue(sources.contains(.author("shinmegamiboson")))
+        XCTAssertTrue(sources.contains(.tag("lookatmyquant")))
+        XCTAssertTrue(sources.contains(.author("strata-engine")))
+        XCTAssertEqual(Set(sources.map { "\($0)" }).count, sources.count)
     }
 }

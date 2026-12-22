@@ -49,6 +49,17 @@ final class PythonEnvironmentTests: XCTestCase {
         XCTAssertNotNil(unwrapped.pythonPath)
     }
 
+    func testValidateEnvironmentDetectsBothMLXVersions() async throws {
+        let env = try makeEnvironment(name: "both-env", executables: ["mlx_lm.server", "mlx_vlm.server"])
+        let service = PythonEnvironmentService()
+        let found = await service.validateEnvironment(at: env)
+        let info = try XCTUnwrap(found)
+        XCTAssertEqual(info.mlxLMVersion, "0.29.1")
+        XCTAssertEqual(info.mlxVLMVersion, "0.29.1")
+        XCTAssertEqual(info.installedVersion(for: .mlxLM), "0.29.1")
+        XCTAssertEqual(info.installedVersion(for: .mlxVLM), "0.29.1")
+    }
+
     func testDiscoverRuntimeMatchesRequestedServerKind() async throws {
         let env = try makeEnvironment(name: "vlm-env", executables: ["mlx_vlm.server"])
         let service = PythonEnvironmentService()

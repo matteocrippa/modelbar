@@ -10,7 +10,7 @@ struct ServerProfileSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Runtime Options")
+            Text("\(kind.displayName) Options")
                 .font(.headline)
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary)

@@ -284,7 +284,8 @@ actor PythonEnvironmentService {
         guard hasLM || hasVLM else { return nil }
 
         let pythonPath = await resolvePythonPath(in: expanded)
-        let version = await detectMLXLMVersion(python: pythonPath, environment: expanded)
+        let mlxLMVersion = hasLM ? await detectVersion(package: "mlx-lm", python: pythonPath, environment: expanded) : nil
+        let mlxVLMVersion = hasVLM ? await detectVersion(package: "mlx-vlm", python: pythonPath, environment: expanded) : nil
         let statusParts = [
             hasLM ? "mlx_lm.server" : nil,
             hasVLM ? "mlx_vlm.server" : nil,
@@ -294,7 +295,8 @@ actor PythonEnvironmentService {
         return RuntimeInfo(
             pythonPath: pythonPath,
             environmentPath: expanded,
-            mlxLMVersion: version,
+            mlxLMVersion: mlxLMVersion,
+            mlxVLMVersion: mlxVLMVersion,
             mlxLMExecutablePath: hasLM ? lmExecutable : nil,
             mlxVLMExecutablePath: hasVLM ? vlmExecutable : nil,
             isValid: true,
@@ -392,26 +394,26 @@ actor PythonEnvironmentService {
         }
     }
 
-    private func detectMLXLMVersion(python: URL?, environment: URL) async -> String? {
+    private func detectVersion(package: String, python: URL?, environment: URL) async -> String? {
         guard let python else { return nil }
-        if let version = await mlxLmVersionFromImportlib(python: python, environment: environment) {
+        if let version = await versionFromImportlib(package: package, python: python, environment: environment) {
             return version
         }
-        if let version = await mlxLmVersionFromPip(python: python, environment: environment) {
+        if let version = await versionFromPip(package: package, python: python, environment: environment) {
             return version
         }
         return nil
     }
 
-    private func mlxLmVersionFromImportlib(python: URL, environment: URL) async -> String? {
-        let script = "from importlib.metadata import version; print(version('mlx-lm'))"
+    private func versionFromImportlib(package: String, python: URL, environment: URL) async -> String? {
+        let script = "from importlib.metadata import version; print(version('\(package)'))"
         guard let output = await runPython(python, arguments: ["-c", script], environment: environment) else { return nil }
         let version = output.trimmingCharacters(in: .whitespacesAndNewlines)
         return version.isEmpty ? nil : version
     }
 
-    private func mlxLmVersionFromPip(python: URL, environment: URL) async -> String? {
-        guard let output = await runPython(python, arguments: ["-m", "pip", "show", "mlx-lm"], environment: environment) else { return nil }
+    private func versionFromPip(package: String, python: URL, environment: URL) async -> String? {
+        guard let output = await runPython(python, arguments: ["-m", "pip", "show", package], environment: environment) else { return nil }
         for line in output.split(separator: "\n") {
             let text = String(line).trimmingCharacters(in: .whitespaces)
             if text.lowercased().hasPrefix("version:") {

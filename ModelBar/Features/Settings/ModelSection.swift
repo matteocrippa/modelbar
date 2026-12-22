@@ -66,7 +66,7 @@ struct ModelSection: View {
             }
 
             if localModels.isEmpty && remoteResults.isEmpty && !appState.isSearchingHF {
-                Text(trimmedQuery.isEmpty ? "No models available for this server kind." : "No models match “\(trimmedQuery)”.")
+                Text(trimmedQuery.isEmpty ? "No models available." : "No models match “\(trimmedQuery)”.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -80,7 +80,7 @@ struct ModelSection: View {
                 }
             }
         }
-        .task(id: "\(appState.configuration.serverKind.rawValue)|\(query)") {
+        .task(id: query) {
             if !trimmedQuery.isEmpty {
                 do {
                     try await Task.sleep(for: .milliseconds(350))

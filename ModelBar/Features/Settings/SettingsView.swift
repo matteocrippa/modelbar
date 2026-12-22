@@ -5,27 +5,9 @@ struct SettingsView: View {
     @State private var showAdvanced = false
     @State private var persistedConfiguration: ServerConfiguration?
 
-    private var engineFamilyBinding: Binding<EngineFamily> {
-        Binding(
-            get: { appState.configuration.serverKind.engineFamily },
-            set: { newValue in
-                guard newValue != appState.configuration.serverKind.engineFamily else { return }
-                Task { await appState.selectEngineFamily(newValue) }
-            }
-        )
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Picker("", selection: engineFamilyBinding) {
-                    ForEach(EngineFamily.allCases, id: \.self) { family in
-                        Text(family.displayName).tag(family)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
                 RuntimeSection(appState: appState)
                 Divider()
                 ModelSection(appState: appState)
@@ -40,6 +22,7 @@ struct SettingsView: View {
         .task {
             await appState.bootstrapIfNeeded()
             persistedConfiguration = appState.configuration
+            await appState.checkForRuntimeUpdates()
         }
         .task(id: appState.configuration) {
             await persistConfigurationWhenIdle()
@@ -81,8 +64,12 @@ struct SettingsView: View {
         } catch {
             return
         }
-        persistedConfiguration = appState.configuration
+        let updated = appState.configuration
+        persistedConfiguration = updated
         await appState.saveConfiguration()
+        for kind in ServerKind.allCases where persisted.runtimePath(for: kind) != updated.runtimePath(for: kind) {
+            await appState.refreshRuntime(for: kind)
+        }
     }
 }
 

@@ -6,7 +6,7 @@ import OSLog
 @Observable
 final class AppState {
     var serverState: ServerState = .stopped
-    var runtime: RuntimeInfo = .missing
+    var runtimes: [ServerKind: RuntimeInfo] = [:]
     var models: [ModelDescriptor] = []
     var selectedModelID: UUID?
     var configuration: ServerConfiguration = .default
@@ -17,6 +17,10 @@ final class AppState {
     var showErrorDetail: Bool = false
     var launchAtLogin: Bool = false
     var tokensPerSecond: Double?
+
+    var runtime: RuntimeInfo {
+        runtimes[configuration.serverKind] ?? .missing
+    }
 
     func setLaunchAtLogin(_ enabled: Bool) async {
         do {
@@ -31,11 +35,10 @@ final class AppState {
         logs.removeAll()
     }
     var isLoadingModels = false
-    var isRefreshingRuntime = false
-    var isInstallingRuntime = false
+    var installingKinds: Set<ServerKind> = []
+    var updatingKinds: Set<ServerKind> = []
     var isCheckingForUpdates = false
-    var isUpdatingRuntime = false
-    var latestRuntimeVersion: String?
+    var latestRuntimeVersions: [ServerKind: String] = [:]
     var isDownloadingModel = false
     var downloadProgress: ModelDownloadProgress?
     var modelError: String?
@@ -60,7 +63,7 @@ final class AppState {
         do {
             hfSearchResults = try await hfSearch.search(
                 query: query,
-                sources: configuration.serverKind.defaultHFSearchSources
+                sources: ServerKind.allHFSearchSources
             )
         } catch {
             hfSearchError = error.localizedDescription
@@ -90,44 +93,32 @@ final class AppState {
         hasBootstrapped = true
         configuration = await settingsStore.load()
         launchAtLogin = await settingsStore.isLaunchAtLogin()
-        await refreshRuntime()
+        await refreshRuntimes()
         await refreshModels()
-        restoreSelection()
+        await restoreSelection()
         startSnapshotPolling()
     }
 
-    func refreshRuntime() async {
-        isRefreshingRuntime = true
-        runtime = await coordinator.refreshRuntime(configuredPath: configuration.pythonEnvironmentPath, for: configuration.serverKind)
-        isRefreshingRuntime = false
+    func refreshRuntimes() async {
+        var updated: [ServerKind: RuntimeInfo] = [:]
+        for kind in ServerKind.allCases {
+            updated[kind] = await coordinator.probeRuntime(configuredPath: configuration.runtimePath(for: kind), for: kind)
+        }
+        runtimes = updated
     }
 
-    func installRuntime() async {
-        guard !isInstallingRuntime else { return }
-        isInstallingRuntime = true
-        defer { isInstallingRuntime = false }
+    func refreshRuntime(for kind: ServerKind) async {
+        runtimes[kind] = await coordinator.probeRuntime(configuredPath: configuration.runtimePath(for: kind), for: kind)
+    }
+
+    func installRuntime(for kind: ServerKind) async {
+        guard !installingKinds.contains(kind) else { return }
+        installingKinds.insert(kind)
+        defer { installingKinds.remove(kind) }
         modelError = nil
-        let kind = configuration.serverKind
         do {
-            switch kind {
-            case .mlxLM, .mlxVLM:
-                guard let uv = Self.findExecutable("uv") else {
-                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry, or set a Python environment path manually."])
-                }
-                let uvURL = URL(fileURLWithPath: uv)
-                try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "mlx-lm"])
-                try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "mlx-vlm"])
-            case .lookAtMyQuant:
-                guard let uv = Self.findExecutable("uv") else {
-                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
-                }
-                try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: ["tool", "install", "lookatmyquant"])
-            case .strata:
-                let tmpScript = FileManager.default.temporaryDirectory.appendingPathComponent("strata-install.sh")
-                try await runInstallProcess(executable: URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-fsSL", "--connect-timeout", "15", "--max-time", "120", "https://github.com/Niko1221/Strata/releases/latest/download/install.sh", "-o", tmpScript.path])
-                try await runInstallProcess(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [tmpScript.path])
-            }
-            await refreshRuntime()
+            try await installRuntimePackage(for: kind, upgrading: false)
+            await refreshRuntime(for: kind)
             await refreshModels()
         } catch {
             modelError = error.localizedDescription
@@ -139,45 +130,76 @@ final class AppState {
         guard !isCheckingForUpdates else { return }
         isCheckingForUpdates = true
         defer { isCheckingForUpdates = false }
-        latestRuntimeVersion = await runtimeUpdateService.latestVersion(for: configuration.serverKind)
+        await refreshRuntimes()
+        let installed = ServerKind.allCases.filter { runtimes[$0]?.isValid(for: $0) == true }
+        let service = runtimeUpdateService
+        let results = await withTaskGroup(of: (ServerKind, String?).self) { group in
+            for kind in installed {
+                group.addTask {
+                    (kind, await service.latestVersion(for: kind))
+                }
+            }
+            var versions: [(ServerKind, String?)] = []
+            for await result in group {
+                versions.append(result)
+            }
+            return versions
+        }
+        for (kind, latest) in results {
+            if let latest {
+                latestRuntimeVersions[kind] = latest
+            }
+        }
     }
 
-    var runtimeUpdateAvailable: Bool {
-        guard let latest = latestRuntimeVersion,
-              let current = runtime.version ?? runtime.mlxLMVersion else { return false }
+    func runtimeUpdateAvailable(for kind: ServerKind) -> Bool {
+        guard let latest = latestRuntimeVersions[kind],
+              let current = runtimes[kind]?.installedVersion(for: kind) else { return false }
         return VersionComparator.isNewer(latest, than: current)
     }
 
-    func updateRuntime() async {
-        guard !isUpdatingRuntime, !isInstallingRuntime else { return }
-        isUpdatingRuntime = true
-        defer { isUpdatingRuntime = false }
+    func latestRuntimeVersion(for kind: ServerKind) -> String? {
+        latestRuntimeVersions[kind]
+    }
+
+    func updateRuntime(for kind: ServerKind) async {
+        guard !updatingKinds.contains(kind), !installingKinds.contains(kind) else { return }
+        updatingKinds.insert(kind)
+        defer { updatingKinds.remove(kind) }
         modelError = nil
-        let kind = configuration.serverKind
         do {
-            switch kind {
-            case .mlxLM, .mlxVLM:
-                guard let uv = Self.findExecutable("uv") else {
-                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
-                }
-                let uvURL = URL(fileURLWithPath: uv)
-                try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "-U", "mlx-lm"])
-                try await runInstallProcess(executable: uvURL, arguments: ["tool", "install", "-U", "mlx-vlm"])
-            case .lookAtMyQuant:
-                guard let uv = Self.findExecutable("uv") else {
-                    throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
-                }
-                try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: ["tool", "install", "-U", "lookatmyquant"])
-            case .strata:
-                let tmpScript = FileManager.default.temporaryDirectory.appendingPathComponent("strata-install.sh")
-                try await runInstallProcess(executable: URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-fsSL", "--connect-timeout", "15", "--max-time", "120", "https://github.com/Niko1221/Strata/releases/latest/download/install.sh", "-o", tmpScript.path])
-                try await runInstallProcess(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [tmpScript.path])
-            }
-            await refreshRuntime()
+            try await installRuntimePackage(for: kind, upgrading: true)
+            await refreshRuntime(for: kind)
             await checkForRuntimeUpdates()
         } catch {
             modelError = error.localizedDescription
             logs.append("[\(ISO8601DateFormatter().string(from: Date()))] Update failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func installRuntimePackage(for kind: ServerKind, upgrading: Bool) async throws {
+        switch kind {
+        case .mlxLM, .mlxVLM:
+            guard let uv = Self.findExecutable("uv") else {
+                throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry, or set a Python environment path manually."])
+            }
+            let package = kind == .mlxLM ? "mlx-lm" : "mlx-vlm"
+            var arguments = ["tool", "install"]
+            if upgrading { arguments.append("-U") }
+            arguments.append(package)
+            try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: arguments)
+        case .lookAtMyQuant:
+            guard let uv = Self.findExecutable("uv") else {
+                throw NSError(domain: "ModelBar", code: 1, userInfo: [NSLocalizedDescriptionKey: "uv is not installed. Install uv (https://docs.astral.sh/uv/) then retry."])
+            }
+            var arguments = ["tool", "install"]
+            if upgrading { arguments.append("-U") }
+            arguments.append("lookatmyquant")
+            try await runInstallProcess(executable: URL(fileURLWithPath: uv), arguments: arguments)
+        case .strata:
+            let tmpScript = FileManager.default.temporaryDirectory.appendingPathComponent("strata-install.sh")
+            try await runInstallProcess(executable: URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-fsSL", "--connect-timeout", "15", "--max-time", "120", "https://github.com/Niko1221/Strata/releases/latest/download/install.sh", "-o", tmpScript.path])
+            try await runInstallProcess(executable: URL(fileURLWithPath: "/bin/sh"), arguments: [tmpScript.path])
         }
     }
 
@@ -237,7 +259,7 @@ final class AppState {
 
     func refreshModels() async {
         isLoadingModels = true
-        let discovered = await discovery.discoverModels(customCachePath: configuration.customModelCachePath, kind: configuration.serverKind)
+        let discovered = await discovery.discoverAllModels(customCachePath: configuration.customModelCachePath)
             .filter { !configuration.removedModelIdentifiers.contains($0.identifier.lowercased()) }
         await registry.updateDiscovered(discovered)
         await registry.setManualModels(configuration.manualModels)
@@ -283,13 +305,14 @@ final class AppState {
         await persistConfiguration()
     }
 
-    /// Switches between the MLX text and vision runtimes from the selected
-    /// model's detected modality. Strata and unknown modalities are left alone.
+    /// Switches the active runtime to whichever server can serve the model:
+    /// LookAtMyQuant and Strata are tagged by discovery, standard MLX models
+    /// resolve to mlx-vlm or mlx-lm from their modality. Manual models with
+    /// unknown runtime keep the current selection.
     private func autoSelectRuntimeKind(for model: ModelDescriptor) async {
-        guard let target = ServerKind.autoResolved(for: model, current: configuration.serverKind),
+        guard let target = ServerKind.resolvedRuntime(for: model),
               target != configuration.serverKind else { return }
         configuration.serverKind = target
-        await refreshRuntime()
     }
 
     func downloadModel(identifier: String, variantFiles: [String] = []) async {
@@ -303,8 +326,12 @@ final class AppState {
             downloadProgress = nil
         }
         do {
-            await refreshRuntime()
-            _ = try await modelDownloader.downloadModel(identifier: trimmed, variantFiles: variantFiles, runtime: runtime) { [weak self] progress in
+            // Strata repos download variant-by-variant through the Hub API, so
+            // don't let an unrelated Python runtime take over snapshot_download.
+            let downloadKind: ServerKind = trimmed.lowercased().contains("strata") ? .strata : configuration.serverKind
+            await refreshRuntime(for: downloadKind)
+            let downloadRuntime = downloadKind == .strata ? RuntimeInfo.missing : (runtimes[downloadKind] ?? .missing)
+            _ = try await modelDownloader.downloadModel(identifier: trimmed, variantFiles: variantFiles, runtime: downloadRuntime) { [weak self] progress in
                 Task { @MainActor in
                     self?.downloadProgress = progress
                 }
@@ -352,10 +379,12 @@ final class AppState {
 
     func removeCachedModel(_ model: ModelDescriptor) async {
         do {
-            await refreshRuntime()
+            let kind = ServerKind.resolvedRuntime(for: model) ?? configuration.serverKind
+            await refreshRuntime(for: kind)
+            let removeRuntime = kind == .strata ? nil : runtimes[kind]
             _ = try await modelDownloader.removeCachedModel(
                 identifier: model.identifier,
-                runtime: runtime,
+                runtime: removeRuntime,
                 customCachePath: configuration.customModelCachePath
             )
             configuration.removedModelIdentifiers.removeAll { $0 == model.identifier.lowercased() }
@@ -415,30 +444,6 @@ final class AppState {
 
     func saveConfiguration() async {
         await persistConfiguration()
-        await refreshRuntime()
-    }
-
-    func setServerKind(_ kind: ServerKind) async {
-        guard configuration.serverKind != kind else { return }
-        configuration.serverKind = kind
-        await refreshRuntime()
-        await refreshModels()
-        restoreSelection()
-        await persistConfiguration()
-    }
-
-    /// Sets the high-level engine family from the Settings picker. Choosing
-    /// MLX resolves the concrete lm/vlm runtime from the selected model's
-    /// modality; Strata is its own engine and is never auto-crossed.
-    func selectEngineFamily(_ family: EngineFamily) async {
-        let target: ServerKind
-        switch family {
-        case .strata:
-            target = .strata
-        case .mlx:
-            target = ServerKind.defaultMLXKind(for: selectedModel)
-        }
-        await setServerKind(target)
     }
 
     func shutdownIfNeeded() async {
@@ -501,14 +506,19 @@ final class AppState {
         }
     }
 
-    private func restoreSelection() {
-        if let selected = configuration.selectedModelIdentifier,
-           let model = models.first(where: { $0.identifier == selected }) {
-            selectedModelID = model.id
-            return
+    private func restoreSelection() async {
+        let storedCandidates: [String?] = [configuration.selectedModelIdentifier]
+            + ServerKind.allCases.map { configuration.profiles[$0]?.selectedModelIdentifier }
+        let restored = storedCandidates.lazy.compactMap { candidate -> ModelDescriptor? in
+            guard let candidate else { return nil }
+            return self.models.first { $0.identifier == candidate }
+        }.first
+        let model = restored ?? models.first
+        selectedModelID = model?.id
+        if let model {
+            await autoSelectRuntimeKind(for: model)
+            configuration.selectedModelIdentifier = model.identifier
         }
-        selectedModelID = models.first?.id
-        configuration.selectedModelIdentifier = selectedModel?.identifier
     }
 
     private func startSnapshotPolling() {
@@ -535,7 +545,7 @@ final class AppState {
         endpoint = snapshot.endpoint
         lastError = snapshot.lastError
         logs = snapshot.logs
-        runtime = snapshot.runtime
+        runtimes[snapshot.kind] = snapshot.runtime
         tokensPerSecond = snapshot.tokensPerSecond
         if let id = snapshot.selectedModelIdentifier,
            let model = models.first(where: { $0.identifier == id }) {

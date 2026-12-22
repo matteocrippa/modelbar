@@ -59,6 +59,15 @@ enum ServerKind: String, Codable, CaseIterable, Hashable, Sendable {
             [.author("strata-engine")]
         }
     }
+
+    /// Every search source across all runtimes, since the model list is no
+    /// longer scoped to a single runtime.
+    static var allHFSearchSources: [HFSearchSource] {
+        var seen = Set<HFSearchSource>()
+        return ServerKind.allCases
+            .flatMap(\.defaultHFSearchSources)
+            .filter { seen.insert($0).inserted }
+    }
 }
 
 enum HFSearchSource: Hashable, Sendable {
@@ -66,35 +75,13 @@ enum HFSearchSource: Hashable, Sendable {
     case tag(String)
 }
 
-/// The high-level engine ecosystem the user picks. MLX groups the two Apple
-/// silicon runtimes (mlx-lm for text, mlx-vlm for vision); the concrete runtime
-/// is resolved automatically from the selected model. Strata is a separate
-/// engine and stays an explicit choice.
-enum EngineFamily: String, CaseIterable, Hashable, Sendable {
-    case mlx
-    case strata
-
-    var displayName: String {
-        switch self {
-        case .mlx: "MLX"
-        case .strata: "Strata"
-        }
-    }
-}
-
 extension ServerKind {
-    /// The engine family this concrete runtime belongs to.
-    var engineFamily: EngineFamily {
-        self == .strata ? .strata : .mlx
-    }
-
-    /// The MLX runtime that should serve a model. Returns nil when the kind
-    /// must not be changed automatically: Strata is a separate engine
-    /// ecosystem, and a model whose runtime is unknown (e.g. a manually
-    /// entered ID) respects the explicit selection.
-    static func autoResolved(for model: ModelDescriptor, current: ServerKind) -> ServerKind? {
-        guard current.engineFamily == .mlx else { return nil }
-        if let runtimeKind = model.runtimeKind, runtimeKind.engineFamily == .mlx {
+    /// The runtime that should serve a model. Discovery tags LookAtMyQuant
+    /// and Strata models explicitly; standard MLX models resolve by modality.
+    /// Returns nil when the runtime is unknown (e.g. a manually entered ID),
+    /// so the explicit selection is respected.
+    static func resolvedRuntime(for model: ModelDescriptor) -> ServerKind? {
+        if let runtimeKind = model.runtimeKind {
             return runtimeKind
         }
         switch model.modality {
@@ -102,18 +89,6 @@ extension ServerKind {
         case .text: return .mlxLM
         case nil: return nil
         }
-    }
-
-    /// Concrete MLX runtime to activate when the user explicitly chooses the
-    /// MLX engine family, including when crossing into MLX from Strata (where
-    /// the current kind is not an MLX runtime). Unknown modality defaults to
-    /// mlx-lm; discovered models are re-scanned and corrected after download.
-    static func defaultMLXKind(for model: ModelDescriptor?) -> ServerKind {
-        guard let model else { return .mlxLM }
-        if let runtimeKind = model.runtimeKind, runtimeKind.engineFamily == .mlx {
-            return runtimeKind
-        }
-        return autoResolved(for: model, current: .mlxLM) ?? .mlxLM
     }
 }
 
@@ -154,6 +129,7 @@ struct ServerProfile: Codable, Hashable, Sendable {
     var maxTokens: Int?
     var additionalArguments: [String]
     var memoryMode: MemoryMode? = nil
+    var runtimePath: String? = nil
 
     var effectiveMemoryMode: MemoryMode {
         memoryMode ?? .max
@@ -172,7 +148,6 @@ struct ServerProfile: Codable, Hashable, Sendable {
 
 struct ServerConfiguration: Codable, Hashable, Sendable {
     var stopServerOnQuit: Bool
-    var pythonEnvironmentPath: String?
     var customModelCachePath: String?
     var manualModels: [ModelDescriptor]
     var removedModelIdentifiers: [String]
@@ -194,6 +169,15 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
     var activeProfile: ServerProfile {
         get { profiles[serverKind] ?? .default(for: serverKind) }
         set { profiles[serverKind] = newValue }
+    }
+
+    func runtimePath(for kind: ServerKind) -> String? {
+        profiles[kind]?.runtimePath
+    }
+
+    var pythonEnvironmentPath: String? {
+        get { activeProfile.runtimePath }
+        set { updateActiveProfile { $0.runtimePath = newValue } }
     }
 
     var host: String {
@@ -285,9 +269,10 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         var maxTokens: Int?
         var additionalArguments: [String]?
         var memoryMode: MemoryMode?
+        var runtimePath: String?
 
         private enum CodingKeys: String, CodingKey {
-            case host, port, apiKey, selectedModelIdentifier, maxTokens, additionalArguments, memoryMode
+            case host, port, apiKey, selectedModelIdentifier, maxTokens, additionalArguments, memoryMode, runtimePath
         }
 
         init(from decoder: Decoder) throws {
@@ -299,6 +284,7 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
             maxTokens = try container.decodeIfPresent(Int.self, forKey: .maxTokens)
             additionalArguments = try container.decodeIfPresent([String].self, forKey: .additionalArguments)
             memoryMode = try container.decodeIfPresent(MemoryMode.self, forKey: .memoryMode)
+            runtimePath = try container.decodeIfPresent(String.self, forKey: .runtimePath)
         }
     }
 
@@ -319,7 +305,6 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         profiles: [ServerKind: ServerProfile] = [:]
     ) {
         self.stopServerOnQuit = stopServerOnQuit
-        self.pythonEnvironmentPath = pythonEnvironmentPath
         self.customModelCachePath = customModelCachePath
         self.manualModels = manualModels
         self.removedModelIdentifiers = removedModelIdentifiers
@@ -329,12 +314,14 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
         for kind in ServerKind.allCases where self.profiles[kind] == nil {
             self.profiles[kind] = .default(for: kind)
         }
+        if let pythonEnvironmentPath {
+            self.profiles[serverKind]?.runtimePath = pythonEnvironmentPath
+        }
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         stopServerOnQuit = try container.decodeIfPresent(Bool.self, forKey: .stopServerOnQuit) ?? true
-        pythonEnvironmentPath = try container.decodeIfPresent(String.self, forKey: .pythonEnvironmentPath)
         customModelCachePath = try container.decodeIfPresent(String.self, forKey: .customModelCachePath)
         manualModels = try container.decodeIfPresent([ModelDescriptor].self, forKey: .manualModels) ?? []
         removedModelIdentifiers = try container.decodeIfPresent([String].self, forKey: .removedModelIdentifiers) ?? []
@@ -348,7 +335,8 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
                     selectedModelIdentifier: profile.selectedModelIdentifier,
                     maxTokens: profile.maxTokens,
                     additionalArguments: profile.additionalArguments ?? [],
-                    memoryMode: profile.memoryMode
+                    memoryMode: profile.memoryMode,
+                    runtimePath: profile.runtimePath
                 )
             } else {
                 mappedProfiles[kind] = .default
@@ -357,13 +345,26 @@ struct ServerConfiguration: Codable, Hashable, Sendable {
 
         let flatHost = try container.decodeIfPresent(String.self, forKey: .host)
         let flatPort = try container.decodeIfPresent(Int.self, forKey: .port)
+        let legacyPath = try container.decodeIfPresent(String.self, forKey: .pythonEnvironmentPath)
         if legacyProfiles.isEmpty {
             mappedProfiles[serverKind] = ServerProfile(
                 selectedModelIdentifier: try container.decodeIfPresent(String.self, forKey: .selectedModelIdentifier),
                 maxTokens: try container.decodeIfPresent(Int.self, forKey: .maxTokens),
                 additionalArguments: try container.decodeIfPresent([String].self, forKey: .additionalArguments) ?? [],
-                memoryMode: nil
+                memoryMode: nil,
+                runtimePath: legacyPath
             )
+        }
+        if let legacyPath, !legacyPath.isEmpty {
+            // The old flat path applied to the active runtime. Both MLX
+            // servers share one Python environment, so carry it to both.
+            var targets: [ServerKind] = [serverKind]
+            if serverKind == .mlxLM || serverKind == .mlxVLM {
+                targets = [.mlxLM, .mlxVLM]
+            }
+            for kind in targets where mappedProfiles[kind]?.runtimePath == nil {
+                mappedProfiles[kind]?.runtimePath = legacyPath
+            }
         }
         profiles = mappedProfiles
 
